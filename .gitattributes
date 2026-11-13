@@ -1,0 +1,10 @@
+* text=auto eol=lf
+*.png binary
+*.jpg binary
+*.ico binary
+*.svg text
+*.js text
+*.css text
+*.html text
+*.json text
+*.map text
