@@ -1,0 +1,53 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport"
+        content="width=device-width, initial-scale=1.0, viewport-fit=cover, user-scalable=no">
+  <meta name="theme-color" content="#050b10">
+  <meta name="description" content="Октонавты — ретро-шутер с видом сверху">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+
+  <title>Октонавты</title>
+
+  <link rel="manifest" href="manifest.json">
+  <link rel="icon" type="image/svg+xml" href="icons/icon.svg">
+  <link rel="apple-touch-icon" href="icons/icon.svg">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <div id="app">
+    <header id="hud">
+      <h1 class="title">ОКТОНАВТЫ</h1>
+      <div class="hud-right">
+        <span class="score" id="hud-score">0</span>
+        <span class="hint" id="hud-status">уровень 1 · ручное</span>
+        <button id="btn-mute" class="btn-mute" aria-label="Звук">🔊</button>
+      </div>
+    </header>
+	
+    <main id="stage">
+      <!-- Обёртка: canvas + кнопка огня в её углу -->
+      <div id="game-wrap">
+        <canvas id="game"></canvas>
+        <button id="btn-fire" class="btn-fire" aria-label="Огонь">FIRE</button>
+      </div>
+      <div id="overlay" class="hidden"></div>
+    </main>
+
+    <footer id="controls">
+      <span>↑ вперёд</span>
+      <span>↓ назад</span>
+      <span>← → поворот</span>
+      <span>F / Enter — огонь</span>
+      <span>пробел / тап — авто</span>
+      <span>R — рестарт</span>
+    </footer>
+  </div>
+
+  <script src="audio.js"></script>
+  <script src="maps.js"></script>
+  <script src="main.js"></script>
+</body>
+</html>	

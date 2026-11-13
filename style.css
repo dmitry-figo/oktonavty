@@ -1,0 +1,274 @@
+/* ============================================================
+   ОКТОНАВТЫ — визуальный стиль
+   Ретро-неон на тёмном фоне + CRT-сканлайны поверх поля
+   ============================================================ */
+
+:root {
+  --bg-0:  #03080c;
+  --bg-1:  #07141d;
+  --neon:  #00ffc8;
+  --text:  #b9d8e0;
+}
+
+* {
+  margin: 0;
+  padding: 0;
+  box-sizing: border-box;
+}
+
+html, body {
+  height: 100%;
+  overflow: hidden;
+  background: var(--bg-0);
+}
+
+body {
+  font-family: "Courier New", ui-monospace, monospace;
+  color: var(--text);
+  user-select: none;
+  -webkit-tap-highlight-color: transparent;
+  background: radial-gradient(circle at 50% 0%, #0b2030 0%, #03080c 60%);
+}
+
+/* Каркас приложения: HUD сверху, сцена — на всё остальное */
+#app {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  height: 100dvh;
+  /* Учитываем «чёлки» и системные панели на мобилках */
+  padding:
+    env(safe-area-inset-top)
+    env(safe-area-inset-right)
+    env(safe-area-inset-bottom)
+    env(safe-area-inset-left);
+}
+
+/* ---------- HUD ---------- */
+#hud {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 16px;
+  border-bottom: 1px solid rgba(0, 255, 200, 0.12);
+}
+
+.title {
+  font-size: 15px;
+  font-weight: 700;
+  letter-spacing: 0.32em;
+  color: #d9fff4;
+  text-shadow:
+    0 0 8px  rgba(0, 255, 200, 0.70),
+    0 0 22px rgba(0, 255, 200, 0.35);
+}
+
+.hint {
+  font-size: 11px;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: rgba(0, 255, 200, 0.45);
+}
+
+/* ---------- Сцена ---------- */
+#stage {
+  position: relative;
+  flex: 1 1 auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  min-height: 0;   /* важно: иначе flex-ребёнок не даст себя сжать */
+  overflow: hidden;
+}
+
+/* Сам canvas: размеры в пикселях выставляет JS */
+canvas {
+  display: block;
+  border-radius: 4px;
+  background: #06121c;
+  box-shadow:
+    0 0 0 1px rgba(0, 255, 200, 0.14),
+    0 0 34px   rgba(0, 255, 200, 0.10),
+    0 18px 50px rgba(0, 0, 0, 0.80);
+}
+
+/* CRT-сканлайны поверх сцены. pointer-events: none — клики проходят сквозь */
+#stage::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  opacity: 0.55;
+  background: repeating-linear-gradient(
+    to bottom,
+    rgba(0, 0, 0, 0.20) 0px,
+    rgba(0, 0, 0, 0.20) 1px,
+    rgba(0, 0, 0, 0.00) 1px,
+    rgba(0, 0, 0, 0.00) 3px
+  );
+}
+
+/* ---------- Оверлей Game Over / Win ---------- */
+#overlay {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  padding: 24px;
+  background: rgba(3, 8, 12, 0.82);
+  backdrop-filter: blur(3px);
+  -webkit-backdrop-filter: blur(3px);
+  color: var(--neon);
+  text-align: center;
+  cursor: pointer;
+  pointer-events: auto;
+  opacity: 1;
+  transition: opacity 200ms ease;
+}
+
+#overlay.hidden {
+  opacity: 0;
+  pointer-events: none;
+}
+
+#overlay h2 {
+  font-size: clamp(18px, 4.5vw, 28px);
+  font-weight: 700;
+  letter-spacing: 0.24em;
+  text-shadow:
+    0 0 12px rgba(0, 255, 200, 0.7),
+    0 0 26px rgba(0, 255, 200, 0.35);
+  margin: 0;
+}
+
+#overlay p {
+  font-size: clamp(11px, 2.6vw, 14px);
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: rgba(185, 216, 224, 0.72);
+  margin: 0;
+}
+
+/* ---------- Подсказки по управлению ---------- */
+#controls {
+  flex: 0 0 auto;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 6px 16px;
+  padding: 8px 16px 12px;
+  font-size: 11px;
+  letter-spacing: 0.08em;
+  color: rgba(0, 255, 200, 0.42);
+}
+
+#controls span {
+  white-space: nowrap;
+}
+
+/* На очень узких экранах скрываем подсказки — они мешают */
+@media (max-width: 380px) {
+  #controls { display: none; }
+}
+
+/* ---------- Обёртка canvas + кнопка огня ---------- */
+#game-wrap {
+  position: relative;
+  display: inline-block;
+  /* Обёртка плотно обтягивает canvas: отступов нет */
+  line-height: 0;
+}
+
+/* Кнопка огня (видна всегда, но особенно полезна на тач-экранах) */
+.btn-fire {
+  position: absolute;
+  right: 16px;
+  bottom: 16px;
+  width: 72px;
+  height: 72px;
+  border-radius: 50%;
+
+  display: flex;
+  align-items: center;
+  justify-content: center;
+
+  font: bold 13px/1 ui-monospace, monospace;
+  letter-spacing: 0.14em;
+  color: #fff;
+  text-shadow: 0 0 8px #ff6b35, 0 0 16px rgba(255, 107, 53, 0.6);
+
+  background: rgba(255, 107, 53, 0.18);
+  border: 2px solid rgba(255, 107, 53, 0.75);
+  box-shadow:
+    0 0 0 1px rgba(255, 107, 53, 0.15),
+    0 0 20px rgba(255, 107, 53, 0.35),
+    inset 0 0 12px rgba(255, 107, 53, 0.25);
+
+  cursor: pointer;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-tap-highlight-color: transparent;
+  touch-action: none;                 /* важно: без зума/скролла */
+  transition: transform 80ms ease, background 80ms ease, box-shadow 80ms ease;
+  z-index: 10;
+}
+
+.btn-fire:active,
+.btn-fire.firing {
+  transform: scale(0.92);
+  background: rgba(255, 107, 53, 0.55);
+  box-shadow:
+    0 0 0 2px rgba(255, 180, 140, 0.9),
+    0 0 32px rgba(255, 107, 53, 0.8),
+    inset 0 0 16px rgba(255, 255, 255, 0.35);
+}
+
+/* На маленьких экранах — чуть больше и у самого угла */
+@media (max-width: 480px) {
+  .btn-fire {
+    width: 84px;
+    height: 84px;
+    right: 12px;
+    bottom: 12px;
+    font-size: 14px;
+  }
+}
+
+/* ---------- HUD: правая часть + кнопка звука ---------- */
+.hud-right {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.btn-mute {
+  background: transparent;
+  border: 1px solid rgba(0, 255, 200, 0.25);
+  border-radius: 4px;
+  padding: 2px 6px;
+  font-size: 16px;
+  line-height: 1;
+  cursor: pointer;
+  color: var(--neon);
+  transition: border-color 120ms ease, opacity 120ms ease;
+  -webkit-tap-highlight-color: transparent;
+}
+.btn-mute:hover { border-color: rgba(0, 255, 200, 0.7); }
+.btn-mute.muted { opacity: 0.5; border-color: rgba(255, 255, 255, 0.15); }
+
+/* ---------- Счёт ---------- */
+.score {
+  font-size: 14px;
+  font-weight: 700;
+  letter-spacing: 0.10em;
+  color: #ffb020;
+  text-shadow: 0 0 8px rgba(255, 176, 32, 0.65);
+  min-width: 4ch;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}

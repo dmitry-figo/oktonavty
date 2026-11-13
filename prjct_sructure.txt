@@ -1,0 +1,9 @@
+oktonavty/
+├── index.html      ← добавили #game-wrap и <button id="btn-fire">      ← + <script src="audio.js">, + <button id="btn-mute">← HUD со счётом
+├── style.css       ← добавили .btn-fire и обёртку + .hud-right, .btn-mute,.score
+├── audio.js        ←  + enemyKilled()
+├── main.js         ← Projectile, fire(), updateProjectiles(), renderProjectiles(),← целиком (класс Enemy, спавн, ИИ, коллизии)
+├── maps.js         ← без изменений
+├── manifest.json   ← без изменений
+├── sw.js           ← версия кэша v7
+└── icons/

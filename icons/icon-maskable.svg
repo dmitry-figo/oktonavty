@@ -1,0 +1,43 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="Октонавты">
+  <defs>
+    <radialGradient id="bg" cx="50%" cy="28%" r="85%">
+      <stop offset="0%"   stop-color="#0b2030"/>
+      <stop offset="100%" stop-color="#03080c"/>
+    </radialGradient>
+    <radialGradient id="glow" cx="50%" cy="50%" r="50%">
+      <stop offset="0%"   stop-color="#00ffa8" stop-opacity="0.55"/>
+      <stop offset="70%"  stop-color="#00ffa8" stop-opacity="0.05"/>
+      <stop offset="100%" stop-color="#00ffa8" stop-opacity="0"/>
+    </radialGradient>
+    <filter id="neon" x="-50%" y="-50%" width="200%" height="200%">
+      <feGaussianBlur stdDeviation="6" result="b"/>
+      <feMerge>
+        <feMergeNode in="b"/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+  </defs>
+
+  <!-- фон без скругления: маску накладывает ОС -->
+  <rect width="512" height="512" fill="url(#bg)"/>
+  <circle cx="256" cy="256" r="200" fill="url(#glow)"/>
+
+  <g transform="translate(256 256) scale(0.72) translate(-256 -256)">
+    <circle cx="256" cy="256" r="170" fill="none"
+            stroke="#00ffa8" stroke-width="10" filter="url(#neon)"/>
+    <g filter="url(#neon)" fill="#ffb020">
+      <ellipse cx="256" cy="235" rx="95" ry="80"/>
+      <g fill="none" stroke="#ffb020" stroke-width="20" stroke-linecap="round">
+        <path d="M180 270 Q160 340 175 385 Q190 370 200 340"/>
+        <path d="M215 295 Q205 360 220 395"/>
+        <path d="M256 305 Q256 375 256 400"/>
+        <path d="M297 295 Q307 360 292 395"/>
+        <path d="M332 270 Q352 340 337 385 Q322 370 312 340"/>
+      </g>
+    </g>
+    <circle cx="225" cy="230" r="16" fill="#0b1b24"/>
+    <circle cx="287" cy="230" r="16" fill="#0b1b24"/>
+    <circle cx="229" cy="226" r="5"  fill="#ffffff"/>
+    <circle cx="291" cy="226" r="5"  fill="#ffffff"/>
+  </g>
+</svg>
