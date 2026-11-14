@@ -317,4 +317,15 @@ class AudioEngine {
     this._tone({ freq: 880, freqEnd: 1760, type: 'sine', dur: 0.15, gain: 0.12 });
     this._tone({ freq: 1320, freqEnd: 2640, type: 'sine', dur: 0.20, gain: 0.08, when: 0.08 });
   }
+
+  /** Подбор бонуса: восходящее «вззынь». */
+  pickup() {
+    this._tone({ freq: 660, freqEnd: 1320, type: 'sine', dur: 0.15, gain: 0.13 });
+    this._tone({ freq: 990, freqEnd: 1980, type: 'sine', dur: 0.10, gain: 0.08, when: 0.06 });
+  }
+
+  /** Истечение эффекта: нисходящее «пффф». */
+  powerupExpired() {
+    this._tone({ freq: 880, freqEnd: 330, type: 'triangle', dur: 0.18, gain: 0.08 });
+  }
 }

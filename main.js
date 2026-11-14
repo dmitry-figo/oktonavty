@@ -9,8 +9,9 @@
      '#'  стена (разрушаемо, блокирует и игрока, и врагов)
      'N'  портал (переход на след. уровень)
      'E'  точка спавна врага (после парсинга → вода)
-   Если в карте нет ни одного 'E' — враги генерируются
-   автоматически в случайных клетках, подальше от старта.
+     '*'  точка спавна бонуса (после парсинга → вода)
+   Если в карте нет 'E' — враги генерируются автоматически.
+   Если нет '*' — бонусы генерируются по таймеру.
    ============================================================ */
 
 
@@ -97,6 +98,23 @@ const CONFIG = {
   ENEMY_MAX_COUNT:      40,    // потолок автогенерации
   ENEMY_KILL_SCORE:     100,
 
+  // --- Бонусы ---
+  POWERUPS: {
+    TYPES: ['hp', 'triple', 'speed', 'shield'],
+    DURATION: {
+      triple: 8000,               // мс
+      speed:  8000,
+      shield: 6000,
+    },
+    SPAWN_INTERVAL:  15000,       // мс между автоспавнами
+    MAX_ON_MAP:      3,           // одновременно на карте
+    SPAWN_SAFE_DIST: 8,           // тайлов от игрока
+    HP_OVERFLOW_SCORE: 50,        // очков, если HP уже максимум
+    TRIPLE_OFFSET:   0.2,         // сдвиг боковых пуль (в тайлах)
+    SPEED_MOVE_MULT: 0.6,         // скорость шага при Speed
+    SPEED_FIRE_MULT: 0.7,         // кулдаун огня при Speed
+  },
+
   // --- Игрок и таймер ---
   PLAYER_MAX_HP:       3,        // жизней на уровень
   INVULN_TIME:         1500,     // мс неуязвимости после удара
@@ -110,7 +128,7 @@ const CONFIG = {
 
   AUDIO_VOLUME: 0.30,
 
-  SYMBOLS: { WATER: ' ', WALL: '#', PORTAL: 'N', ENEMY: 'E' },
+  SYMBOLS: { WATER: ' ', WALL: '#', PORTAL: 'N', ENEMY: 'E', POWERUP: '*' },
 
   COLORS: {
     water:      '#06121c',
@@ -481,6 +499,89 @@ class Enemy {
 
 
 /* ------------------------------------------------------------
+   4b. БОНУС
+   ------------------------------------------------------------
+   Неподвижный объект на карте. При наезде лодкой — активируется.
+   Рендерится с учётом wrap, как Enemy.
+   ------------------------------------------------------------ */
+class PowerUp {
+  constructor(gx, gy, type) {
+    this.gx = gx; this.gy = gy;
+    this.px = gx + 0.5;
+    this.py = gy + 0.5;
+    this.type = type;
+    this.alive = true;
+    this.bobT = Math.random() * Math.PI * 2;
+  }
+
+  render(ctx, tile, cam, time, mapW, mapH) {
+    let wx = this.px;
+    let wy = this.py;
+    const dx = wrapDelta(cam.x, wx, mapW);
+    const dy = wrapDelta(cam.y, wy, mapH);
+    wx = cam.x + dx;
+    wy = cam.y + dy;
+
+    const cx = (wx - cam.x) * tile;
+    const cy = (wy - cam.y) * tile;
+
+    if (cx < -tile || cx > cam.__viewW + tile || cy < -tile || cy > cam.__viewH + tile) return;
+
+    const s = tile;
+    const pulse = 0.5 + 0.5 * Math.sin(time * 0.005 + this.bobT);
+    const bob = Math.sin(time * 0.003 + this.bobT) * s * 0.06;
+
+    const colors = {
+      hp:     { fill: '#7a1535', stroke: '#ff3b5c', glow: '#ff3b5c', glyph: '♥' },
+      triple: { fill: '#0a4560', stroke: '#00e5ff', glow: '#00e5ff', glyph: '⚡' },
+      speed:  { fill: '#0a5030', stroke: '#00ff88', glow: '#00ff88', glyph: '»' },
+      shield: { fill: '#3a1560', stroke: '#c060ff', glow: '#c060ff', glyph: '◈' },
+    };
+    const c = colors[this.type] || colors.hp;
+
+    ctx.save();
+    ctx.translate(cx, cy + bob);
+
+    const glowR = s * 0.55;
+    const grad = ctx.createRadialGradient(0, 0, 0, 0, 0, glowR);
+    grad.addColorStop(0, c.glow + '99');
+    grad.addColorStop(1, c.glow + '00');
+    ctx.fillStyle = grad;
+    ctx.beginPath();
+    ctx.arc(0, 0, glowR * (0.75 + 0.25 * pulse), 0, Math.PI * 2);
+    ctx.fill();
+
+    const r = s * 0.30;
+    ctx.shadowBlur = s * 0.7;
+    ctx.shadowColor = c.glow;
+    ctx.beginPath();
+    for (let i = 0; i < 6; i++) {
+      const a = (Math.PI / 3) * i - Math.PI / 2;
+      const x = Math.cos(a) * r;
+      const y = Math.sin(a) * r;
+      if (i === 0) ctx.moveTo(x, y);
+      else ctx.lineTo(x, y);
+    }
+    ctx.closePath();
+    ctx.fillStyle = c.fill;
+    ctx.fill();
+    ctx.lineWidth = Math.max(1.5, s * 0.05);
+    ctx.strokeStyle = c.stroke;
+    ctx.stroke();
+
+    ctx.shadowBlur = 0;
+    ctx.font = `bold ${Math.round(s * 0.34)}px "Courier New", monospace`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = '#ffffff';
+    ctx.fillText(c.glyph, 0, s * 0.02);
+
+    ctx.restore();
+  }
+}
+
+
+/* ------------------------------------------------------------
    5. СНАРЯД
    ------------------------------------------------------------ */
 class Projectile {
@@ -588,9 +689,14 @@ class Game {
 
     this.projectiles = [];
     this.enemies     = [];
+    this.powerups    = [];
     this.score       = 0;
     this.elapsedLevel = 0;
     this._lastTimerSec = null;
+
+    this.activeEffects = { triple: 0, speed: 0, shield: 0 };
+    this._powerupSpawnTimer = 0;
+    this._powerupAutoSpawnEnabled = false;
 
     this.particles = new Particles();
     this.shake = { time: 0, total: 0, amount: 0 };
@@ -754,6 +860,16 @@ class Game {
 
     this.enemies = spawns.map(p => new Enemy(p.x, p.y));
 
+    // 2b) Спавн бонусов: из карты (если есть '*'), иначе автоспавн
+    const powerupSpawns = this._collectPowerupSpawnsFromMap();
+    this.powerups = powerupSpawns.map(p => new PowerUp(p.x, p.y, this._randomPowerupType()));
+    this._powerupAutoSpawnEnabled = powerupSpawns.length === 0;
+    this._powerupSpawnTimer = 0;
+    // Если автоспавн — сразу кидаем один бонус «на старте», чтобы не скучно
+    if (this._powerupAutoSpawnEnabled) {
+      this._spawnPowerupIfNeeded();
+    }
+
     // 3) Камера
     this.camera.x = this.player.px - this.viewTilesW / 2;
     this.camera.y = this.player.py - this.viewTilesH + CONFIG.BOTTOM_MARGIN;
@@ -771,6 +887,8 @@ class Game {
     this.player.hp = CONFIG.PLAYER_MAX_HP;
     this.player.invulnTimer = 0;
 
+    this.activeEffects = { triple: 0, speed: 0, shield: 0 };
+
     this.updateHud();
   }
 
@@ -787,6 +905,54 @@ class Game {
       }
     }
     return out;
+  }
+
+  /** Читает все '*' из карты, заменяет на воду, возвращает координаты. */
+  _collectPowerupSpawnsFromMap() {
+    const out = [];
+    const grid = this.map.grid;
+    for (let y = 0; y < this.map.height; y++) {
+      for (let x = 0; x < this.map.width; x++) {
+        if (grid[y][x] === CONFIG.SYMBOLS.POWERUP) {
+          out.push({ x, y });
+          grid[y][x] = CONFIG.SYMBOLS.WATER;
+        }
+      }
+    }
+    return out;
+  }
+
+  _randomPowerupType() {
+    const types = CONFIG.POWERUPS.TYPES;
+    return types[(Math.random() * types.length) | 0];
+  }
+
+  /** Добавляет бонус в случайную свободную клетку, если есть место. */
+  _spawnPowerupIfNeeded() {
+    let alive = 0;
+    for (const pw of this.powerups) if (pw.alive) alive++;
+    if (alive >= CONFIG.POWERUPS.MAX_ON_MAP) return;
+
+    const W = this.map.width;
+    const H = this.map.height;
+    const px = Math.floor(this.player.px);
+    const py = Math.floor(this.player.py);
+    const safe2 = CONFIG.POWERUPS.SPAWN_SAFE_DIST * CONFIG.POWERUPS.SPAWN_SAFE_DIST;
+
+    const candidates = [];
+    for (let y = 0; y < H; y++) {
+      for (let x = 0; x < W; x++) {
+        if (this.map.grid[y][x] !== CONFIG.SYMBOLS.WATER) continue;
+        const dx = wrapDelta(px, x, W);
+        const dy = wrapDelta(py, y, H);
+        if (dx * dx + dy * dy < safe2) continue;
+        candidates.push({ x, y });
+      }
+    }
+    if (!candidates.length) return;
+
+    const pick = candidates[(Math.random() * candidates.length) | 0];
+    this.powerups.push(new PowerUp(pick.x, pick.y, this._randomPowerupType()));
   }
 
   /** Случайные точки на воде — не рядом со стартом, в любом месте карты. */
@@ -899,7 +1065,8 @@ class Game {
 
       if (!e.repeat && !this.player.isMoving() && this.moveCooldown === 0) {
         if (this.attemptMove(dir)) {
-          this.moveCooldown = CONFIG.INPUT_REPEAT;
+          const mult = this.activeEffects.speed > 0 ? CONFIG.POWERUPS.SPEED_MOVE_MULT : 1;
+          this.moveCooldown = CONFIG.INPUT_REPEAT * mult;
           this.tickTimer    = 0;
         }
       }
@@ -1011,7 +1178,8 @@ class Game {
       }
     }
 
-    this.player.startMove(dx, dy, CONFIG.MOVE_DURATION);
+    const moveMult = this.activeEffects.speed > 0 ? CONFIG.POWERUPS.SPEED_MOVE_MULT : 1;
+    this.player.startMove(dx, dy, CONFIG.MOVE_DURATION * moveMult);
     return true;
   }
 
@@ -1031,16 +1199,31 @@ class Game {
     if (this.fireCooldown > 0) return;
 
     const p = this.player;
+    const vy = -CONFIG.PROJECTILE_SPEED;
 
-    this.projectiles.push(new Projectile(
-      p.px,
-      p.py - 0.4,
-      0,
-      -CONFIG.PROJECTILE_SPEED,
-      CONFIG.PROJECTILE_MAX_TRAVEL
-    ));
+    if (this.activeEffects.triple > 0) {
+      const off = CONFIG.POWERUPS.TRIPLE_OFFSET;
+      for (const dx of [-off, 0, off]) {
+        this.projectiles.push(new Projectile(
+          p.px + dx,
+          p.py - 0.4,
+          0,
+          vy,
+          CONFIG.PROJECTILE_MAX_TRAVEL
+        ));
+      }
+    } else {
+      this.projectiles.push(new Projectile(
+        p.px,
+        p.py - 0.4,
+        0,
+        vy,
+        CONFIG.PROJECTILE_MAX_TRAVEL
+      ));
+    }
 
-    this.fireCooldown = CONFIG.FIRE_COOLDOWN;
+    const fireMult = this.activeEffects.speed > 0 ? CONFIG.POWERUPS.SPEED_FIRE_MULT : 1;
+    this.fireCooldown = CONFIG.FIRE_COOLDOWN * fireMult;
     this.audio.fire();
 
     for (let i = 0; i < 4; i++) {
@@ -1245,6 +1428,64 @@ class Game {
     }
   }
 
+  /* -------- Бонусы -------- */
+
+  checkPlayerPowerupCollision() {
+    if (this.state !== 'playing') return;
+    const px = this.player.px;
+    const py = this.player.py;
+
+    for (const pw of this.powerups) {
+      if (!pw.alive) continue;
+      const rawDx = px - pw.px;
+      const rawDy = py - pw.py;
+      if (rawDx * rawDx + rawDy * rawDy > 4) continue;
+      const dx = wrapDelta(pw.px, px, this.map.width);
+      const dy = wrapDelta(pw.py, py, this.map.height);
+      if (Math.abs(dx) < 0.7 && Math.abs(dy) < 0.7) {
+        this.applyPowerUp(pw);
+      }
+    }
+  }
+
+  applyPowerUp(powerup) {
+    if (!powerup.alive) return;
+    powerup.alive = false;
+
+    const type = powerup.type;
+    this.audio.pickup();
+
+    if (type === 'hp') {
+      if (this.player.hp < CONFIG.PLAYER_MAX_HP) {
+        this.player.hp++;
+        this.particles.burst(powerup.px, powerup.py, 20, ['#ff3b5c', '#ffe0e6']);
+      } else {
+        this.score += CONFIG.POWERUPS.HP_OVERFLOW_SCORE;
+        this.audio.bonusScore();
+        this.particles.burst(powerup.px, powerup.py, 16, ['#ffb020', '#ffe0c9']);
+      }
+    } else if (type === 'triple') {
+      this.activeEffects.triple = CONFIG.POWERUPS.DURATION.triple;
+      this.particles.burst(powerup.px, powerup.py, 20, ['#00e5ff', '#eaffff']);
+    } else if (type === 'speed') {
+      this.activeEffects.speed = CONFIG.POWERUPS.DURATION.speed;
+      this.particles.burst(powerup.px, powerup.py, 20, ['#00ff88', '#eafff3']);
+    } else if (type === 'shield') {
+      this.activeEffects.shield = CONFIG.POWERUPS.DURATION.shield;
+      this.particles.burst(powerup.px, powerup.py, 20, ['#c060ff', '#ffe0ff']);
+    }
+
+    this.updateHud();
+  }
+
+  renderPowerups(ctx, tile, cam, time) {
+    if (!this.powerups.length) return;
+    for (const pw of this.powerups) {
+      if (!pw.alive) continue;
+      pw.render(ctx, tile, cam, time, this.map.width, this.map.height);
+    }
+  }
+
   /* -------- Смерть / портал / оверлей -------- */
 
   die(px, py, message) {
@@ -1286,6 +1527,17 @@ class Game {
   takeDamage(sourceX, sourceY) {
     if (this.state !== 'playing') return;
     if (this.player.invulnTimer > 0) return;
+
+    // Щит поглощает удар без потери HP
+    if (this.activeEffects.shield > 0) {
+      this.player.invulnTimer = 300;
+      this.audio.wallHit();
+      this.particles.burst(this.player.px, this.player.py, 12, ['#c060ff', '#ffe0ff']);
+      this.shake.time   = 150;
+      this.shake.total  = 150;
+      this.shake.amount = 4;
+      return;
+    }
 
     this.player.hp = Math.max(0, this.player.hp - 1);
     this.player.invulnTimer = CONFIG.INVULN_TIME;
@@ -1391,6 +1643,7 @@ class Game {
       livesEl.classList.toggle('low', hp === 1);
     }
 
+    this._updateEffectsHud();
     this._updateTimerHud();
 
     const statusEl = document.getElementById('hud-status');
@@ -1415,6 +1668,35 @@ class Game {
     const ss = Math.floor(remain - mm * 60);
     el.textContent = `${mm}:${ss < 10 ? '0' : ''}${ss}`;
     el.classList.toggle('warning', remain <= 10 && this.state === 'playing');
+  }
+
+  _updateEffectsHud() {
+    const el = document.getElementById('hud-effects');
+    if (!el) return;
+
+    const defs = [
+      { key: 'triple', cls: 'triple', glyph: '⚡', dur: CONFIG.POWERUPS.DURATION.triple },
+      { key: 'speed',  cls: 'speed',  glyph: '»', dur: CONFIG.POWERUPS.DURATION.speed },
+      { key: 'shield', cls: 'shield', glyph: '◈', dur: CONFIG.POWERUPS.DURATION.shield },
+    ];
+
+    for (const d of defs) {
+      const t = this.activeEffects[d.key];
+      const exist = el.querySelector(`[data-key="${d.cls}"]`);
+      if (t > 0) {
+        if (!exist) {
+          const span = document.createElement('span');
+          span.className = `powerup-effect ${d.cls}`;
+          span.dataset.key = d.cls;
+          span.innerHTML = `${d.glyph}<i style="width:100%"></i>`;
+          el.appendChild(span);
+        }
+        const bar = el.querySelector(`[data-key="${d.cls}"] i`);
+        if (bar) bar.style.width = ((t / d.dur) * 100).toFixed(1) + '%';
+      } else if (exist) {
+        exist.remove();
+      }
+    }
   }
 
   showOverlay(title, subtitle, onClick) {
@@ -1499,11 +1781,37 @@ class Game {
     this.player.update(dt);
     if (this.state !== 'playing') return;
 
+    // --- Тикаем активные эффекты ---
+    let effectsChanged = false;
+    for (const key of ['triple', 'speed', 'shield']) {
+      if (this.activeEffects[key] > 0) {
+        this.activeEffects[key] = Math.max(0, this.activeEffects[key] - dt);
+        if (this.activeEffects[key] === 0) this.audio.powerupExpired();
+        effectsChanged = true;
+      }
+    }
+    if (effectsChanged) this._updateEffectsHud();
+
+    // --- Спавн бонусов по таймеру (если в карте не было '*') ---
+    if (this._powerupAutoSpawnEnabled) {
+      this._powerupSpawnTimer += dt;
+      if (this._powerupSpawnTimer >= CONFIG.POWERUPS.SPAWN_INTERVAL) {
+        this._powerupSpawnTimer = 0;
+        this._spawnPowerupIfNeeded();
+      }
+    }
+
     // Враги обновляются ДО снарядов — попадания проверяются
     // по актуальному положению
     this.updateEnemies(dt);
     this.updateProjectiles(dt);
     this.checkPlayerEnemyCollision();
+    this.checkPlayerPowerupCollision();
+
+    // Чистим мёртвые бонусы
+    if (this.powerups.some(pw => !pw.alive)) {
+      this.powerups = this.powerups.filter(pw => pw.alive);
+    }
 
     this.moveCooldown = Math.max(0, this.moveCooldown - dt);
 
@@ -1511,7 +1819,8 @@ class Game {
       const dir = this.heldDirection();
       if (dir && this.moveCooldown === 0) {
         if (this.attemptMove(dir)) {
-          this.moveCooldown = CONFIG.INPUT_REPEAT;
+          const mult = this.activeEffects.speed > 0 ? CONFIG.POWERUPS.SPEED_MOVE_MULT : 1;
+          this.moveCooldown = CONFIG.INPUT_REPEAT * mult;
           this.tickTimer    = 0;
         }
       } else if (this.autopilot) {
@@ -1543,6 +1852,7 @@ class Game {
 
     this.map.render(ctx, this.tile, time, this.camera, this.viewTilesW, this.viewTilesH);
 
+    this.renderPowerups(ctx, this.tile, this.camera, time);
     this.renderEnemies(ctx, this.tile, this.camera, time);
 
     if (this.state !== 'dead') {

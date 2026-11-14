@@ -345,6 +345,44 @@ canvas {
   cursor: pointer;
 }
 
+/* ---------- Активные эффекты (бонусы) ---------- */
+.effects {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  margin-left: 8px;
+}
+
+.powerup-effect {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 4px;
+  font-size: 12px;
+  line-height: 1;
+  background: rgba(0, 0, 0, 0.45);
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  overflow: hidden;
+  color: #fff;
+}
+.powerup-effect.triple { border-color: #00e5ff; text-shadow: 0 0 6px #00e5ff; }
+.powerup-effect.speed  { border-color: #00ff88; text-shadow: 0 0 6px #00ff88; }
+.powerup-effect.shield { border-color: #c060ff; text-shadow: 0 0 6px #c060ff; }
+
+.powerup-effect i {
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  height: 2px;
+  transition: width 100ms linear;
+}
+.powerup-effect.triple i { background: #00e5ff; }
+.powerup-effect.speed  i { background: #00ff88; }
+.powerup-effect.shield i { background: #c060ff; }
+
 /* ---------- Адаптив HUD ---------- */
 @media (max-width: 720px) {
   .hint { display: none; }
