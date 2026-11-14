@@ -14,9 +14,28 @@ class AudioEngine {
   constructor(volume = 0.30) {
     this.ctx = null;
     this.masterGain = null;
+    this.sfxGain = null;
+    this.musicGain = null;
     this.muted = false;
+    this.musicMuted = false;
+    this.musicVolume = 0.18;
     this.baseVolume = volume;
     this.noiseBuffer = null;
+
+    this._musicActive = false;
+    this._musicTimer = null;
+    this._musicFadeTimer = null;
+    this._musicStep = 0;
+    this._musicNextTime = 0;
+    this._musicPattern = null;
+    this._PATTERNS = {
+      level: [
+        220, 330, 440, 330,
+        220, 330, 440, 523.25,
+        220, 330, 440, 330,
+        220, 330, 392, 330,
+      ],
+    };
   }
 
   init() {
@@ -32,8 +51,16 @@ class AudioEngine {
     }
 
     this.masterGain = this.ctx.createGain();
-    this.masterGain.gain.value = this.muted ? 0 : this.baseVolume;
+    this.masterGain.gain.value = this.baseVolume;
     this.masterGain.connect(this.ctx.destination);
+
+    this.sfxGain = this.ctx.createGain();
+    this.sfxGain.gain.value = this.muted ? 0 : 1;
+    this.sfxGain.connect(this.masterGain);
+
+    this.musicGain = this.ctx.createGain();
+    this.musicGain.gain.value = 0;
+    this.musicGain.connect(this.masterGain);
 
     // Один 1-секундный шумовой буфер — переиспользуется во всех _noise()
     const sr = this.ctx.sampleRate;
@@ -53,14 +80,108 @@ class AudioEngine {
 
   setMuted(muted) {
     this.muted = muted;
-    if (this.masterGain) {
-      this.masterGain.gain.value = muted ? 0 : this.baseVolume;
-    }
+    if (this.sfxGain) this.sfxGain.gain.value = muted ? 0 : 1;
   }
 
   toggleMute() {
     this.setMuted(!this.muted);
     return this.muted;
+  }
+
+  /* -------- Музыка -------- */
+
+  setMusicMuted(muted) {
+    this.musicMuted = muted;
+    if (this.musicGain && this._musicActive) {
+      this.musicGain.gain.value = muted ? 0 : this.musicVolume;
+    }
+  }
+
+  toggleMusicMute() {
+    this.setMusicMuted(!this.musicMuted);
+    return this.musicMuted;
+  }
+
+  startMusic(preset = 'level') {
+    if (!this.ctx) return;
+    this._musicPattern = this._PATTERNS[preset] || this._PATTERNS.level;
+    this._musicActive = true;
+    this._musicStep = 0;
+    this._musicNextTime = this.ctx.currentTime + 0.05;
+
+    if (this._musicFadeTimer) {
+      clearTimeout(this._musicFadeTimer);
+      this._musicFadeTimer = null;
+    }
+
+    if (this.musicGain) {
+      const t = this.ctx.currentTime;
+      this.musicGain.gain.cancelScheduledValues(t);
+      this.musicGain.gain.setValueAtTime(this.musicGain.gain.value, t);
+      this.musicGain.gain.linearRampToValueAtTime(
+        this.musicMuted ? 0.0001 : this.musicVolume,
+        t + 0.2
+      );
+    }
+
+    if (this._musicTimer) clearInterval(this._musicTimer);
+    this._musicTimer = setInterval(() => this._musicSchedule(), 100);
+  }
+
+  stopMusic(fadeMs = 300) {
+    if (!this.ctx) return;
+    this._musicActive = false;
+
+    if (this.musicGain) {
+      const t = this.ctx.currentTime;
+      this.musicGain.gain.cancelScheduledValues(t);
+      this.musicGain.gain.setValueAtTime(this.musicGain.gain.value, t);
+      this.musicGain.gain.linearRampToValueAtTime(0.0001, t + fadeMs / 1000);
+    }
+
+    if (this._musicFadeTimer) clearTimeout(this._musicFadeTimer);
+    this._musicFadeTimer = setTimeout(() => {
+      if (this._musicTimer) {
+        clearInterval(this._musicTimer);
+        this._musicTimer = null;
+      }
+      this._musicFadeTimer = null;
+    }, fadeMs + 50);
+  }
+
+  _musicSchedule() {
+    if (!this.ctx || !this._musicActive || !this._musicPattern) return;
+
+    // Защита от «догоняния» после throttling в фоновой вкладке
+    if (this.ctx.currentTime - this._musicNextTime > 1.0) {
+      this._musicNextTime = this.ctx.currentTime + 0.05;
+    }
+
+    const lookahead = 0.15;
+    const stepDur = 0.20;
+    while (this._musicNextTime < this.ctx.currentTime + lookahead) {
+      const note = this._musicPattern[this._musicStep % this._musicPattern.length];
+      if (note !== null && note !== undefined && note !== 0 && !this.musicMuted) {
+        this._musicPlayNote(note, this._musicNextTime, stepDur * 0.85);
+      }
+      this._musicNextTime += stepDur;
+      this._musicStep++;
+    }
+  }
+
+  _musicPlayNote(freq, when, dur) {
+    if (!this.ctx || !this.musicGain) return;
+    const osc = this.ctx.createOscillator();
+    const g   = this.ctx.createGain();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(freq, when);
+    g.gain.setValueAtTime(0.0001, when);
+    g.gain.exponentialRampToValueAtTime(0.14, when + 0.012);
+    g.gain.exponentialRampToValueAtTime(0.0001, when + dur);
+    osc.connect(g);
+    g.connect(this.musicGain);
+    osc.start(when);
+    osc.stop(when + dur + 0.02);
   }
 
   /* -------- Базовые примитивы -------- */
@@ -94,7 +215,7 @@ class AudioEngine {
     g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
 
     osc.connect(g);
-    g.connect(this.masterGain);
+    g.connect(this.sfxGain);
     osc.start(t0);
     osc.stop(t0 + dur + 0.02);
   }
@@ -120,7 +241,7 @@ class AudioEngine {
 
     src.connect(filter);
     filter.connect(g);
-    g.connect(this.masterGain);
+    g.connect(this.sfxGain);
     src.start(t0, 0, dur + 0.02);
   }
 

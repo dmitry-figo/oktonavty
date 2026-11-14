@@ -546,8 +546,10 @@ class Game {
 
     this.audio = new AudioEngine(CONFIG.AUDIO_VOLUME);
     this._restoreMutedFromStorage();
+    this._restoreMusicMutedFromStorage();
     this._bindAudioUnlock();
     this._bindMuteButton();
+    this._bindMusicButton();
 
     this.viewTilesW = 12;
     this.viewTilesH = 20;
@@ -589,13 +591,19 @@ class Game {
     this.bindFireButton();
 
     document.addEventListener('visibilitychange', () => {
-      if (document.visibilityState === 'visible') this.audio.unlock();
+      if (document.visibilityState === 'visible') {
+        this.audio.unlock();
+        if (this.state === 'playing' && this.audio.ctx && !this.audio._musicActive) {
+          this.audio.startMusic('level');
+        }
+      }
     });
 
     this.resize();
     this.loadLevel(levelIndex);
     this.updateHud();
     this.updateMuteButton();
+    this.updateMusicButton();
 
     this.loop = this.loop.bind(this);
     requestAnimationFrame(this.loop);
@@ -609,8 +617,17 @@ class Game {
     } catch (_) {}
   }
 
+  _restoreMusicMutedFromStorage() {
+    try {
+      if (localStorage.getItem('oktonavty-music-muted') === '1') this.audio.musicMuted = true;
+    } catch (_) {}
+  }
+
   _bindAudioUnlock() {
-    const unlock = () => this.audio.unlock();
+    const unlock = () => {
+      this.audio.unlock();
+      if (this.state === 'playing') this.audio.startMusic('level');
+    };
     window.addEventListener('keydown',     unlock, { once: true });
     window.addEventListener('pointerdown', unlock, { once: true });
     window.addEventListener('touchstart',  unlock, { once: true, passive: true });
@@ -624,6 +641,30 @@ class Game {
       this.audio.unlock();
       this.toggleMute();
     });
+  }
+
+  _bindMusicButton() {
+    const btn = document.getElementById('btn-music');
+    if (!btn) return;
+    btn.addEventListener('click', (e) => {
+      e.preventDefault();
+      this.audio.unlock();
+      this.toggleMusicMute();
+    });
+  }
+
+  toggleMusicMute() {
+    const muted = this.audio.toggleMusicMute();
+    try { localStorage.setItem('oktonavty-music-muted', muted ? '1' : '0'); } catch (_) {}
+    this.updateMusicButton();
+    if (!muted) this.audio.uiClick();
+  }
+
+  updateMusicButton() {
+    const btn = document.getElementById('btn-music');
+    if (!btn) return;
+    btn.textContent = this.audio.musicMuted ? '🔕' : '🎵';
+    btn.classList.toggle('muted', this.audio.musicMuted);
   }
 
   toggleMute() {
@@ -742,6 +783,7 @@ class Game {
     this.autopilot  = false;
     this.score      = 0;
     this.loadLevel(this.levelIndex);
+    this.audio.startMusic('level');
     this.updateHud();
   }
 
@@ -1166,6 +1208,7 @@ class Game {
     this.autopilot = false;
     this.firing    = false;
     this.projectiles.length = 0;
+    this.audio.stopMusic(300);
 
     const bx = (this.player.px + px) * 0.5;
     const by = (this.player.py + py) * 0.5;
@@ -1211,6 +1254,7 @@ class Game {
     if (next >= LEVELS.length) {
       this.state = 'won';
       this.autopilot = false;
+      this.audio.stopMusic(400);
       this.audio.victory();
       this.showOverlay(
         'ВСЕ УРОВНИ ПРОЙДЕНЫ',
