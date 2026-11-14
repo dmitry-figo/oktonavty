@@ -97,6 +97,14 @@ const CONFIG = {
   ENEMY_MAX_COUNT:      40,    // потолок автогенерации
   ENEMY_KILL_SCORE:     100,
 
+  // --- Игрок и таймер ---
+  PLAYER_MAX_HP:       3,        // жизней на уровень
+  INVULN_TIME:         1500,     // мс неуязвимости после удара
+  LEVEL_TIME_LIMIT:    90,       // сек на уровень
+  SPEED_BONUS_PER_SEC: 50,       // очков за каждую сэкономленную секунду
+  HP_BONUS_PER:        200,      // очков за каждую жизнь при победе
+  MUSIC_VOLUME_DEFAULT: 0.6,     // 0..1, громкость фоновой музыки
+
   SHAKE_TIME:   450,
   SHAKE_AMOUNT: 14,
 
@@ -274,6 +282,8 @@ class Player {
     this.targetPx = 0; this.targetPy = 0;
     this.moveT = 1;
     this.moveDuration = CONFIG.MOVE_DURATION;
+    this.hp = CONFIG.PLAYER_MAX_HP;
+    this.invulnTimer = 0;
     this.onArrive = null;
   }
 
@@ -301,6 +311,9 @@ class Player {
   }
 
   update(dt) {
+    if (this.invulnTimer > 0) {
+      this.invulnTimer = Math.max(0, this.invulnTimer - dt);
+    }
     if (this.moveT >= 1) return;
     this.moveT = Math.min(1, this.moveT + dt / this.moveDuration);
     const t = easeOutQuad(this.moveT);
@@ -310,6 +323,7 @@ class Player {
   }
 
   render(ctx, tile, cam, time) {
+    if (this.invulnTimer > 0 && Math.floor(time / 80) % 2 === 0) return;
     const cx = (this.px - cam.x) * tile;
     const cy = (this.py - cam.y) * tile;
     const s  = tile;
@@ -545,11 +559,14 @@ class Game {
     this.levelIndex = levelIndex;
 
     this.audio = new AudioEngine(CONFIG.AUDIO_VOLUME);
+    this.audio.setMusicVolume(CONFIG.MUSIC_VOLUME_DEFAULT);
     this._restoreMutedFromStorage();
     this._restoreMusicMutedFromStorage();
+    this._restoreMusicVolumeFromStorage();
     this._bindAudioUnlock();
     this._bindMuteButton();
     this._bindMusicButton();
+    this._bindMusicVolumeSlider();
 
     this.viewTilesW = 12;
     this.viewTilesH = 20;
@@ -572,6 +589,8 @@ class Game {
     this.projectiles = [];
     this.enemies     = [];
     this.score       = 0;
+    this.elapsedLevel = 0;
+    this._lastTimerSec = null;
 
     this.particles = new Particles();
     this.shake = { time: 0, total: 0, amount: 0 };
@@ -623,6 +642,16 @@ class Game {
     } catch (_) {}
   }
 
+  _restoreMusicVolumeFromStorage() {
+    try {
+      const v = localStorage.getItem('oktonavty-music-vol');
+      if (v !== null) {
+        const vol = parseFloat(v);
+        if (!isNaN(vol)) this.audio.setMusicVolume(vol);
+      }
+    } catch (_) {}
+  }
+
   _bindAudioUnlock() {
     const unlock = () => {
       this.audio.unlock();
@@ -650,6 +679,17 @@ class Game {
       e.preventDefault();
       this.audio.unlock();
       this.toggleMusicMute();
+    });
+  }
+
+  _bindMusicVolumeSlider() {
+    const el = document.getElementById('music-volume');
+    if (!el) return;
+    el.value = Math.round(this.audio.musicVolume * 100);
+    el.addEventListener('input', () => {
+      const v = parseInt(el.value, 10) / 100;
+      this.audio.setMusicVolume(v);
+      try { localStorage.setItem('oktonavty-music-vol', String(v)); } catch (_) {}
     });
   }
 
@@ -725,6 +765,11 @@ class Game {
     this.firing       = false;
     this.fireCooldown = 0;
     this.projectiles.length = 0;
+
+    this.elapsedLevel = 0;
+    this._lastTimerSec = null;
+    this.player.hp = CONFIG.PLAYER_MAX_HP;
+    this.player.invulnTimer = 0;
 
     this.updateHud();
   }
@@ -1233,11 +1278,64 @@ class Game {
   }
 
   onCaughtByEnemy(enemy) {
-    this.die(enemy.px, enemy.py, 'ПЕРЕХВАЧЕН');
+    if (!enemy || !enemy.alive) return;
+    enemy.alive = false;
+    this.takeDamage(enemy.px, enemy.py);
+  }
+
+  takeDamage(sourceX, sourceY) {
+    if (this.state !== 'playing') return;
+    if (this.player.invulnTimer > 0) return;
+
+    this.player.hp = Math.max(0, this.player.hp - 1);
+    this.player.invulnTimer = CONFIG.INVULN_TIME;
+
+    this.audio.hpLost();
+    if (navigator.vibrate) navigator.vibrate(60);
+
+    this.particles.burst(this.player.px, this.player.py, 16, ['#ff3b5c', '#ffb020', '#ffe0e6']);
+
+    this.shake.time   = 250;
+    this.shake.total  = 250;
+    this.shake.amount = 6;
+
+    // Отбрасывание на 1 клетку от источника удара
+    if (!this.player.isMoving()) {
+      const dx = this.player.px - sourceX;
+      const dy = this.player.py - sourceY;
+      let kdx = 0, kdy = 0;
+      if (Math.abs(dx) > Math.abs(dy)) {
+        if (dx !== 0) kdx = Math.sign(dx);
+      } else if (dy !== 0) {
+        kdy = Math.sign(dy);
+      }
+      if (kdx || kdy) {
+        const nx = this.player.px + kdx;
+        const ny = this.player.py + kdy;
+        if (this.map.getTileWorld(nx, ny) !== CONFIG.SYMBOLS.WALL) {
+          this.player.startMove(kdx, kdy, CONFIG.MOVE_DURATION);
+        }
+      }
+    }
+
+    if (this.player.hp <= 0) {
+      this.die(this.player.px, this.player.py, 'ПЕРЕХВАЧЕН');
+      return;
+    }
+
+    this.updateHud();
   }
 
   onPortalReached(portalX, portalY) {
     if (this.state !== 'playing') return;
+
+    // Бонус за скорость: +N × оставшиеся секунды
+    const remain = Math.max(0, CONFIG.LEVEL_TIME_LIMIT - this.elapsedLevel);
+    const speedBonus = Math.floor(remain) * CONFIG.SPEED_BONUS_PER_SEC;
+    if (speedBonus > 0) {
+      this.score += speedBonus;
+      this.audio.bonusScore();
+    }
 
     this.particles.burst(this.player.px, this.player.py, 40, ['#00ffa8', '#eafff6']);
     this.shake.time   = 220;
@@ -1252,13 +1350,15 @@ class Game {
     const next = this.levelIndex + 1;
 
     if (next >= LEVELS.length) {
+      const hpBonus = this.player.hp * CONFIG.HP_BONUS_PER;
+      if (hpBonus > 0) this.score += hpBonus;
       this.state = 'won';
       this.autopilot = false;
       this.audio.stopMusic(400);
       this.audio.victory();
       this.showOverlay(
         'ВСЕ УРОВНИ ПРОЙДЕНЫ',
-        `Счёт: ${this.score} · R или тап — заново`,
+        `Счёт: ${this.score}${hpBonus > 0 ? ` (включая +${hpBonus} за HP)` : ''} · R или тап — заново`,
         () => { this.levelIndex = 0; this.score = 0; this.restart(); }
       );
       this.updateHud();
@@ -1281,6 +1381,18 @@ class Game {
     const scoreEl = document.getElementById('hud-score');
     if (scoreEl) scoreEl.textContent = String(this.score);
 
+    const livesEl = document.getElementById('hud-lives');
+    if (livesEl) {
+      const hp = Math.max(0, this.player.hp);
+      const total = CONFIG.PLAYER_MAX_HP;
+      let s = '';
+      for (let i = 0; i < total; i++) s += i < hp ? '❤' : '🖤';
+      livesEl.textContent = s;
+      livesEl.classList.toggle('low', hp === 1);
+    }
+
+    this._updateTimerHud();
+
     const statusEl = document.getElementById('hud-status');
     if (!statusEl) return;
 
@@ -1293,6 +1405,16 @@ class Game {
 
     const name = LEVELS[this.levelIndex]?.name || '';
     statusEl.textContent = `${name} · ${mode}`;
+  }
+
+  _updateTimerHud() {
+    const el = document.getElementById('hud-timer');
+    if (!el) return;
+    const remain = Math.max(0, CONFIG.LEVEL_TIME_LIMIT - this.elapsedLevel);
+    const mm = Math.floor(remain / 60);
+    const ss = Math.floor(remain - mm * 60);
+    el.textContent = `${mm}:${ss < 10 ? '0' : ''}${ss}`;
+    el.classList.toggle('warning', remain <= 10 && this.state === 'playing');
   }
 
   showOverlay(title, subtitle, onClick) {
@@ -1354,6 +1476,21 @@ class Game {
     if (this.shake.time > 0) this.shake.time = Math.max(0, this.shake.time - dt);
 
     if (this.state !== 'playing') return;
+
+    // --- Таймер уровня ---
+    this.elapsedLevel += dt / 1000;
+    if (this.elapsedLevel >= CONFIG.LEVEL_TIME_LIMIT) {
+      this.elapsedLevel = CONFIG.LEVEL_TIME_LIMIT;
+      this._updateTimerHud();
+      this.die(this.player.px, this.player.py, 'ВРЕМЯ ВЫШЛО');
+      return;
+    }
+    const secInt = Math.ceil(CONFIG.LEVEL_TIME_LIMIT - this.elapsedLevel);
+    if (secInt !== this._lastTimerSec) {
+      this._lastTimerSec = secInt;
+      this._updateTimerHud();
+      if (secInt > 0 && secInt <= 10) this.audio.timeWarning();
+    }
 
     if (this.firing || (this.autopilot && CONFIG.AUTOFIRE_WITH_AUTOPILOT)) {
       this.fire();

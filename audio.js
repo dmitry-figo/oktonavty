@@ -18,7 +18,7 @@ class AudioEngine {
     this.musicGain = null;
     this.muted = false;
     this.musicMuted = false;
-    this.musicVolume = 0.18;
+    this.musicVolume = 0.6;
     this.baseVolume = volume;
     this.noiseBuffer = null;
 
@@ -94,6 +94,13 @@ class AudioEngine {
     this.musicMuted = muted;
     if (this.musicGain && this._musicActive) {
       this.musicGain.gain.value = muted ? 0 : this.musicVolume;
+    }
+  }
+
+  setMusicVolume(v) {
+    this.musicVolume = Math.max(0, Math.min(1, v));
+    if (this.musicGain && this._musicActive) {
+      this.musicGain.gain.value = this.musicMuted ? 0 : this.musicVolume;
     }
   }
 
@@ -176,7 +183,7 @@ class AudioEngine {
     osc.type = 'triangle';
     osc.frequency.setValueAtTime(freq, when);
     g.gain.setValueAtTime(0.0001, when);
-    g.gain.exponentialRampToValueAtTime(0.14, when + 0.012);
+    g.gain.exponentialRampToValueAtTime(0.35, when + 0.012);
     g.gain.exponentialRampToValueAtTime(0.0001, when + dur);
     osc.connect(g);
     g.connect(this.musicGain);
@@ -292,5 +299,22 @@ class AudioEngine {
     this._tone({ freq: 660, freqEnd: 220, type: 'square', dur: 0.10, gain: 0.13 });
     this._tone({ freq: 1320, freqEnd: 440, type: 'sine', dur: 0.08, gain: 0.07, when: 0.02 });
     this._noise({ dur: 0.08, gain: 0.06, filterFreq: 6000, filterType: 'highpass' });
+  }
+
+  /** Потеря жизни: низкий «удар». */
+  hpLost() {
+    this._tone({ freq: 200, freqEnd: 80, type: 'square', dur: 0.18, gain: 0.18 });
+    this._tone({ freq: 400, freqEnd: 200, type: 'sawtooth', dur: 0.10, gain: 0.08, when: 0.02 });
+  }
+
+  /** Тик-предупреждение таймера (последние 10 секунд). */
+  timeWarning() {
+    this._tone({ freq: 1200, freqEnd: 1200, type: 'square', dur: 0.05, gain: 0.10 });
+  }
+
+  /** Бонус к очкам: восходящее «дзынь». */
+  bonusScore() {
+    this._tone({ freq: 880, freqEnd: 1760, type: 'sine', dur: 0.15, gain: 0.12 });
+    this._tone({ freq: 1320, freqEnd: 2640, type: 'sine', dur: 0.20, gain: 0.08, when: 0.08 });
   }
 }

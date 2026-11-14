@@ -272,3 +272,88 @@ canvas {
   text-align: right;
   font-variant-numeric: tabular-nums;
 }
+
+/* ---------- HP (сердечки) ---------- */
+.hud-left {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.lives {
+  font-size: 14px;
+  letter-spacing: 0.06em;
+  color: #ff3b5c;
+  text-shadow: 0 0 6px rgba(255, 59, 92, 0.7);
+  font-variant-emoji: emoji;
+}
+.lives.low {
+  animation: pulse-heart 0.8s infinite;
+}
+@keyframes pulse-heart {
+  0%, 100% { opacity: 1; }
+  50%      { opacity: 0.5; }
+}
+
+/* ---------- Таймер ---------- */
+.timer {
+  font-size: 14px;
+  font-weight: 700;
+  letter-spacing: 0.10em;
+  color: var(--neon);
+  text-shadow: 0 0 8px rgba(0, 255, 200, 0.55);
+  min-width: 4ch;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.timer.warning {
+  color: #ff3b5c;
+  text-shadow: 0 0 10px rgba(255, 59, 92, 0.85);
+  animation: pulse-heart 0.5s infinite;
+}
+
+/* ---------- Слайдер громкости музыки ---------- */
+.music-volume {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 72px;
+  height: 4px;
+  background: rgba(0, 255, 200, 0.2);
+  border-radius: 2px;
+  outline: none;
+  cursor: pointer;
+  vertical-align: middle;
+  -webkit-tap-highlight-color: transparent;
+}
+.music-volume::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: var(--neon);
+  box-shadow: 0 0 8px rgba(0, 255, 200, 0.7);
+  cursor: pointer;
+}
+.music-volume::-moz-range-thumb {
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: var(--neon);
+  border: none;
+  box-shadow: 0 0 8px rgba(0, 255, 200, 0.7);
+  cursor: pointer;
+}
+
+/* ---------- Адаптив HUD ---------- */
+@media (max-width: 720px) {
+  .hint { display: none; }
+}
+@media (max-width: 480px) {
+  .title { letter-spacing: 0.16em; font-size: 13px; }
+  .music-volume { width: 48px; }
+  .hud-right { gap: 8px; }
+  .hud-left { gap: 6px; }
+  .lives { font-size: 12px; }
+  .timer { font-size: 12px; }
+}
