@@ -115,6 +115,13 @@ const CONFIG = {
     SPEED_FIRE_MULT: 0.7,         // кулдаун огня при Speed
   },
 
+  // --- Виды (зум) ---
+  ZOOM_PRESETS: [
+    { name: 'close',  label: 'Близко',  icon: '🔍', tilesH: 20,   maxTilesW: 24, mode: 'full' },
+    { name: 'medium', label: 'Средне',  icon: '🔎', tilesH: 40,   maxTilesW: 40, mode: 'simple' },
+    { name: 'far',    label: 'Карта',   icon: '🗺', tilesH: null, maxTilesW: null, mode: 'overview' },
+  ],
+
   // --- Игрок и таймер ---
   PLAYER_MAX_HP:       3,        // жизней на уровень
   INVULN_TIME:         1500,     // мс неуязвимости после удара
@@ -185,33 +192,42 @@ class GameMap {
     this.grid[y][x] = ch;
   }
 
-  render(ctx, tile, time, cam, viewTilesW, viewTilesH) {
+  render(ctx, tile, time, cam, viewTilesW, viewTilesH, mode = 'full') {
     const camX  = Math.floor(cam.x);
     const camY  = Math.floor(cam.y);
     const fracX = cam.x - camX;
     const fracY = cam.y - camY;
 
+    // На «далеко» (overview) — не рисуем лишнюю строку/столбец с wrap,
+    // иначе карта продублируется за краем
+    const xLimit = Math.min(viewTilesW + 1, this.width);
+    const yLimit = Math.min(viewTilesH + 1, this.height);
+    const isOverview = (mode === 'overview');
+
     ctx.fillStyle = CONFIG.COLORS.water;
-    ctx.fillRect(0, 0, (viewTilesW + 1) * tile, (viewTilesH + 1) * tile);
+    ctx.fillRect(0, 0, xLimit * tile, yLimit * tile);
 
-    ctx.strokeStyle = CONFIG.COLORS.waterGrid;
-    ctx.lineWidth = 1;
-    ctx.beginPath();
-    for (let i = 0; i <= viewTilesW + 1; i++) {
-      const px = (i - fracX) * tile;
-      ctx.moveTo(px, 0);
-      ctx.lineTo(px, (viewTilesH + 1) * tile);
+    // Сетка воды — только в близком и среднем видах
+    if (!isOverview) {
+      ctx.strokeStyle = CONFIG.COLORS.waterGrid;
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      for (let i = 0; i <= xLimit; i++) {
+        const px = (i - fracX) * tile;
+        ctx.moveTo(px, 0);
+        ctx.lineTo(px, yLimit * tile);
+      }
+      for (let i = 0; i <= yLimit; i++) {
+        const py = (i - fracY) * tile;
+        ctx.moveTo(0, py);
+        ctx.lineTo(xLimit * tile, py);
+      }
+      ctx.stroke();
     }
-    for (let i = 0; i <= viewTilesH + 1; i++) {
-      const py = (i - fracY) * tile;
-      ctx.moveTo(0, py);
-      ctx.lineTo((viewTilesW + 1) * tile, py);
-    }
-    ctx.stroke();
 
-    for (let sy = 0; sy <= viewTilesH; sy++) {
+    for (let sy = 0; sy < yLimit; sy++) {
       const wy = camY + sy;
-      for (let sx = 0; sx <= viewTilesW; sx++) {
+      for (let sx = 0; sx < xLimit; sx++) {
         const wx = camX + sx;
         const ch = this.grid[wrapInt(wy, this.height)][wrapInt(wx, this.width)];
         if (ch === CONFIG.SYMBOLS.WATER) continue;
@@ -220,20 +236,35 @@ class GameMap {
         const screenY = (sy - fracY) * tile;
 
         if (ch === CONFIG.SYMBOLS.WALL) {
-          this._drawWall(ctx, screenX, screenY, tile);
+          this._drawWall(ctx, screenX, screenY, tile, mode);
         } else if (ch === CONFIG.SYMBOLS.PORTAL) {
-          this._drawPortal(ctx, screenX, screenY, tile, time);
+          this._drawPortal(ctx, screenX, screenY, tile, time, mode);
         }
       }
     }
   }
 
-  _drawWall(ctx, px, py, tile) {
+  _drawWall(ctx, px, py, tile, mode) {
+    if (mode === 'overview') {
+      // На «далеко» — плоская заливка тайла, без обводки и свечения
+      ctx.fillStyle = CONFIG.COLORS.wallFill;
+      ctx.fillRect(px, py, tile, tile);
+      return;
+    }
+
     const inset = Math.max(1, tile * 0.06);
     const size  = tile - inset * 2;
 
     ctx.fillStyle = CONFIG.COLORS.wallFill;
     ctx.fillRect(px + inset, py + inset, size, size);
+
+    if (mode === 'simple') {
+      // На «средне» — простой контур без shadowBlur (дешевле при 1600 тайлах)
+      ctx.strokeStyle = CONFIG.COLORS.wallStroke;
+      ctx.lineWidth   = 1;
+      ctx.strokeRect(px + inset + 0.5, py + inset + 0.5, size - 1, size - 1);
+      return;
+    }
 
     ctx.save();
     ctx.strokeStyle = CONFIG.COLORS.wallStroke;
@@ -247,10 +278,33 @@ class GameMap {
     ctx.fillRect(px + inset, py + inset, size, size * 0.18);
   }
 
-  _drawPortal(ctx, px, py, tile, time) {
+  _drawPortal(ctx, px, py, tile, time, mode = 'full') {
     const cx = px + tile / 2;
     const cy = py + tile / 2;
     const pulse = 0.5 + 0.5 * Math.sin(time * 0.004);
+
+    if (mode === 'overview') {
+      // На «далеко» — маленькая мерцающая точка
+      ctx.fillStyle = CONFIG.COLORS.portal;
+      ctx.beginPath();
+      ctx.arc(cx, cy, Math.max(1.5, tile * 0.4 * (0.7 + 0.3 * pulse)), 0, Math.PI * 2);
+      ctx.fill();
+      return;
+    }
+
+    if (mode === 'simple') {
+      // На «средне» — кольцо без вращающихся дуг и свечения
+      ctx.strokeStyle = CONFIG.COLORS.portal;
+      ctx.lineWidth   = Math.max(1, tile * 0.08);
+      ctx.beginPath();
+      ctx.arc(cx, cy, tile * 0.32, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.fillStyle = CONFIG.COLORS.portalCore;
+      ctx.beginPath();
+      ctx.arc(cx, cy, tile * (0.10 + 0.04 * pulse), 0, Math.PI * 2);
+      ctx.fill();
+      return;
+    }
 
     ctx.save();
     ctx.translate(cx, cy);
@@ -340,10 +394,27 @@ class Player {
     if (this.moveT >= 1) this.onArrive?.(this.px, this.py);
   }
 
-  render(ctx, tile, cam, time) {
+  render(ctx, tile, cam, time, mode = 'full') {
     if (this.invulnTimer > 0 && Math.floor(time / 80) % 2 === 0) return;
     const cx = (this.px - cam.x) * tile;
     const cy = (this.py - cam.y) * tile;
+
+    if (mode === 'overview') {
+      // На «далеко» — маленький яркий треугольник-маркер
+      const s = Math.max(3, tile * 0.9);
+      ctx.save();
+      ctx.translate(cx, cy);
+      ctx.fillStyle = CONFIG.COLORS.boat;
+      ctx.beginPath();
+      ctx.moveTo(0, -s * 0.5);
+      ctx.lineTo(s * 0.4, s * 0.4);
+      ctx.lineTo(-s * 0.4, s * 0.4);
+      ctx.closePath();
+      ctx.fill();
+      ctx.restore();
+      return;
+    }
+
     const s  = tile;
 
     const moving = this.isMoving() ? 1 : 0.35;
@@ -445,7 +516,7 @@ class Enemy {
     }
   }
 
-  render(ctx, tile, cam, time, mapW, mapH) {
+  render(ctx, tile, cam, time, mapW, mapH, mode = 'full') {
     // «Правильная» позиция рендера: ближайшая к камере через wrap.
     let wx = this.px;
     let wy = this.py;
@@ -459,6 +530,16 @@ class Enemy {
 
     // Если за пределами экрана — не рисуем (быстрый отсев)
     if (cx < -tile || cx > cam.__viewW + tile || cy < -tile || cy > cam.__viewH + tile) {
+      return;
+    }
+
+    if (mode === 'overview') {
+      // На «далеко» — маленькая красная точка
+      const r = Math.max(1.5, tile * 0.6);
+      ctx.fillStyle = CONFIG.COLORS.enemyEdge;
+      ctx.beginPath();
+      ctx.arc(cx, cy, r, 0, Math.PI * 2);
+      ctx.fill();
       return;
     }
 
@@ -514,7 +595,7 @@ class PowerUp {
     this.bobT = Math.random() * Math.PI * 2;
   }
 
-  render(ctx, tile, cam, time, mapW, mapH) {
+  render(ctx, tile, cam, time, mapW, mapH, mode = 'full') {
     let wx = this.px;
     let wy = this.py;
     const dx = wrapDelta(cam.x, wx, mapW);
@@ -526,6 +607,21 @@ class PowerUp {
     const cy = (wy - cam.y) * tile;
 
     if (cx < -tile || cx > cam.__viewW + tile || cy < -tile || cy > cam.__viewH + tile) return;
+
+    if (mode === 'overview') {
+      // На «далеко» — маленькая цветная точка по типу бонуса
+      const colors = {
+        hp:     '#ff3b5c',
+        triple: '#00e5ff',
+        speed:  '#00ff88',
+        shield: '#c060ff',
+      };
+      ctx.fillStyle = colors[this.type] || '#ffffff';
+      ctx.beginPath();
+      ctx.arc(cx, cy, Math.max(1.5, tile * 0.7), 0, Math.PI * 2);
+      ctx.fill();
+      return;
+    }
 
     const s = tile;
     const pulse = 0.5 + 0.5 * Math.sin(time * 0.005 + this.bobT);
@@ -659,6 +755,11 @@ class Game {
     this.ctx    = canvas.getContext('2d', { alpha: false });
     this.levelIndex = levelIndex;
 
+    // Вид (зум): индекс пресета и текущий режим рендера
+    this.zoomIdx = 0;
+    this._restoreZoomFromStorage();
+    this.zoomMode = CONFIG.ZOOM_PRESETS[this.zoomIdx].mode;
+
     this.audio = new AudioEngine(CONFIG.AUDIO_VOLUME);
     this.audio.setMusicVolume(CONFIG.MUSIC_VOLUME_DEFAULT);
     this._restoreMutedFromStorage();
@@ -668,6 +769,7 @@ class Game {
     this._bindMuteButton();
     this._bindMusicButton();
     this._bindMusicVolumeSlider();
+    this._bindZoomButton();
 
     this.viewTilesW = 12;
     this.viewTilesH = 20;
@@ -729,6 +831,7 @@ class Game {
     this.updateHud();
     this.updateMuteButton();
     this.updateMusicButton();
+    this.updateZoomButton();
 
     this.loop = this.loop.bind(this);
     requestAnimationFrame(this.loop);
@@ -754,6 +857,16 @@ class Game {
       if (v !== null) {
         const vol = parseFloat(v);
         if (!isNaN(vol)) this.audio.setMusicVolume(vol);
+      }
+    } catch (_) {}
+  }
+
+  _restoreZoomFromStorage() {
+    try {
+      const v = localStorage.getItem('oktonavty-zoom');
+      if (v !== null) {
+        const n = parseInt(v, 10);
+        if (!isNaN(n) && n >= 0 && n < CONFIG.ZOOM_PRESETS.length) this.zoomIdx = n;
       }
     } catch (_) {}
   }
@@ -797,6 +910,37 @@ class Game {
       this.audio.setMusicVolume(v);
       try { localStorage.setItem('oktonavty-music-vol', String(v)); } catch (_) {}
     });
+  }
+
+  _bindZoomButton() {
+    const btn = document.getElementById('btn-zoom');
+    if (!btn) return;
+    btn.addEventListener('click', (e) => {
+      e.preventDefault();
+      this.audio.unlock();
+      this.cycleZoom();
+    });
+  }
+
+  cycleZoom() {
+    this.zoomIdx = (this.zoomIdx + 1) % CONFIG.ZOOM_PRESETS.length;
+    this.zoomMode = CONFIG.ZOOM_PRESETS[this.zoomIdx].mode;
+    try { localStorage.setItem('oktonavty-zoom', String(this.zoomIdx)); } catch (_) {}
+    this.audio.uiClick();
+    this.resize();
+    this._snapCamera();
+    this.updateZoomButton();
+    this.updateHud();
+  }
+
+  updateZoomButton() {
+    const btn = document.getElementById('btn-zoom');
+    if (!btn) return;
+    const preset = CONFIG.ZOOM_PRESETS[this.zoomIdx];
+    if (!preset) return;
+    btn.textContent = preset.icon;
+    btn.title = preset.label;
+    btn.setAttribute('aria-label', `Вид: ${preset.label}`);
   }
 
   toggleMusicMute() {
@@ -870,9 +1014,9 @@ class Game {
       this._spawnPowerupIfNeeded();
     }
 
-    // 3) Камера
-    this.camera.x = this.player.px - this.viewTilesW / 2;
-    this.camera.y = this.player.py - this.viewTilesH + CONFIG.BOTTOM_MARGIN;
+    // 3) Ресайз под новую карту + камера
+    this.resize();
+    this._snapCamera();
 
     // 4) Сброс состояния
     this.dirStack     = [];
@@ -1008,16 +1152,33 @@ class Game {
     const availW = stage.clientWidth  - CONFIG.STAGE_MARGIN;
     const availH = stage.clientHeight - CONFIG.STAGE_MARGIN;
 
-    let tile = Math.round(availH / CONFIG.TARGET_TILES_H);
-    tile = Math.max(CONFIG.MIN_TILE, Math.min(CONFIG.MAX_TILE, tile));
+    const preset = CONFIG.ZOOM_PRESETS[this.zoomIdx] || CONFIG.ZOOM_PRESETS[0];
+    this.zoomMode = preset.mode;
 
-    let viewTilesW = Math.max(6, Math.floor(availW / tile));
-    let viewTilesH = Math.max(8, Math.floor(availH / tile));
+    let tile, viewTilesW, viewTilesH;
 
-    if (viewTilesW > CONFIG.MAX_TILES_W) {
-      viewTilesW = CONFIG.MAX_TILES_W;
-      tile = Math.floor(availW / viewTilesW);
+    if (preset.mode === 'overview' && this.map) {
+      // Вписываем всю карту в экран, сохраняя пропорции тайла
+      const tileX = Math.floor(availW / this.map.width);
+      const tileY = Math.floor(availH / this.map.height);
+      tile = Math.max(2, Math.min(tileX, tileY));
+      tile = Math.min(tile, 40);
+      viewTilesW = this.map.width;
+      viewTilesH = this.map.height;
+    } else {
+      const targetH = preset.tilesH || CONFIG.TARGET_TILES_H || 20;
+      tile = Math.round(availH / targetH);
+      tile = Math.max(CONFIG.MIN_TILE, Math.min(CONFIG.MAX_TILE, tile));
+
+      viewTilesW = Math.max(6, Math.floor(availW / tile));
       viewTilesH = Math.max(8, Math.floor(availH / tile));
+
+      const maxW = preset.maxTilesW || CONFIG.MAX_TILES_W;
+      if (viewTilesW > maxW) {
+        viewTilesW = maxW;
+        tile = Math.floor(availW / viewTilesW);
+        viewTilesH = Math.max(8, Math.floor(availH / tile));
+      }
     }
 
     this.tile       = tile;
@@ -1040,6 +1201,21 @@ class Game {
     this.camera.__viewH = cssH;
   }
 
+  /**
+   * Мгновенно ставит камеру в «правильную» позицию для текущего вида.
+   * В overview — камера зафиксирована в (0,0), чтобы вся карта была видна.
+   */
+  _snapCamera() {
+    if (this.zoomMode === 'overview') {
+      this.camera.x = 0;
+      this.camera.y = 0;
+      return;
+    }
+    if (!this.player) return;
+    this.camera.x = this.player.px - this.viewTilesW / 2;
+    this.camera.y = this.player.py - this.viewTilesH + CONFIG.BOTTOM_MARGIN;
+  }
+
   /* -------- Ввод -------- */
 
   onKey(e, down) {
@@ -1049,6 +1225,7 @@ class Game {
     if (down && key === 'r') { if (!e.repeat) this.restart(); return; }
     if (down && key === ' ' && !e.repeat) { this.toggleAutopilot(); return; }
     if (down && key === 'm' && !e.repeat) { this.toggleMute(); return; }
+    if (down && key === 'v' && !e.repeat) { this.cycleZoom(); return; }
 
     if (key === 'f' || key === 'enter' || key === 'j') {
       e.preventDefault();
@@ -1308,7 +1485,7 @@ class Game {
     this.updateHud();
   }
 
-  renderProjectiles(ctx, tile, cam) {
+  renderProjectiles(ctx, tile, cam, mode = 'full') {
     if (!this.projectiles.length) return;
 
     ctx.save();
@@ -1317,6 +1494,15 @@ class Game {
     for (const p of this.projectiles) {
       const sx = (p.x - cam.x) * tile;
       const sy = (p.y - cam.y) * tile;
+
+      if (mode === 'overview') {
+        // На «далеко» — маленький вертикальный штрих
+        const w = Math.max(1, tile * 0.4);
+        const h = Math.max(1.5, tile * 0.9);
+        ctx.fillStyle = CONFIG.COLORS.bulletCore;
+        ctx.fillRect(sx - w / 2, sy - h / 2, w, h);
+        continue;
+      }
 
       const trailLen = tile * 0.6;
       const grad = ctx.createLinearGradient(sx, sy, sx, sy + trailLen);
@@ -1420,11 +1606,11 @@ class Game {
     }
   }
 
-  renderEnemies(ctx, tile, cam, time) {
+  renderEnemies(ctx, tile, cam, time, mode = 'full') {
     if (!this.enemies.length) return;
     for (const enemy of this.enemies) {
       if (!enemy.alive) continue;
-      enemy.render(ctx, tile, cam, time, this.map.width, this.map.height);
+      enemy.render(ctx, tile, cam, time, this.map.width, this.map.height, mode);
     }
   }
 
@@ -1478,11 +1664,11 @@ class Game {
     this.updateHud();
   }
 
-  renderPowerups(ctx, tile, cam, time) {
+  renderPowerups(ctx, tile, cam, time, mode = 'full') {
     if (!this.powerups.length) return;
     for (const pw of this.powerups) {
       if (!pw.alive) continue;
-      pw.render(ctx, tile, cam, time, this.map.width, this.map.height);
+      pw.render(ctx, tile, cam, time, this.map.width, this.map.height, mode);
     }
   }
 
@@ -1657,7 +1843,8 @@ class Game {
     else                                  mode = 'ручное';
 
     const name = LEVELS[this.levelIndex]?.name || '';
-    statusEl.textContent = `${name} · ${mode}`;
+    const zoomLabel = CONFIG.ZOOM_PRESETS[this.zoomIdx]?.label || '';
+    statusEl.textContent = `${name} · ${mode} · ${zoomLabel}`;
   }
 
   _updateTimerHud() {
@@ -1717,6 +1904,13 @@ class Game {
   /* -------- Камера -------- */
 
   updateCamera(dt) {
+    // Overview: камера прибита к (0,0), видна вся карта целиком
+    if (this.zoomMode === 'overview') {
+      this.camera.x = 0;
+      this.camera.y = 0;
+      return;
+    }
+
     const vW = this.viewTilesW;
     const vH = this.viewTilesH;
 
@@ -1850,17 +2044,21 @@ class Game {
       );
     }
 
-    this.map.render(ctx, this.tile, time, this.camera, this.viewTilesW, this.viewTilesH);
+    this.map.render(ctx, this.tile, time, this.camera, this.viewTilesW, this.viewTilesH, this.zoomMode);
 
-    this.renderPowerups(ctx, this.tile, this.camera, time);
-    this.renderEnemies(ctx, this.tile, this.camera, time);
+    this.renderPowerups(ctx, this.tile, this.camera, time, this.zoomMode);
+    this.renderEnemies(ctx, this.tile, this.camera, time, this.zoomMode);
 
     if (this.state !== 'dead') {
-      this.player.render(ctx, this.tile, this.camera, time);
+      this.player.render(ctx, this.tile, this.camera, time, this.zoomMode);
     }
 
-    this.renderProjectiles(ctx, this.tile, this.camera);
-    this.particles.render(ctx, this.tile, this.camera);
+    this.renderProjectiles(ctx, this.tile, this.camera, this.zoomMode);
+
+    // На «далеко» частицы (субпиксельные на 4-пиксельном тайле) — пропускаем
+    if (this.zoomMode !== 'overview') {
+      this.particles.render(ctx, this.tile, this.camera);
+    }
 
     ctx.restore();
   }
