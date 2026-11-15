@@ -27,9 +27,14 @@ const wrapInt     = (v, n) => ((v % n) + n) % n;
  * Пример: delta(295, 5, 300) = 10 (через границу, вправо).
  */
 function wrapDelta(from, to, size) {
-  let d = to - from;
+  if (size <= 0) return 0;
+  // ВАЖНО: сначала берём остаток по модулю — иначе при разрыве |to−from| > size
+  // (игрок ушёл за шов на несколько шагов, px=605 при mapW=300) одного
+  // вычитания/прибавления не хватало, и функция возвращала мусор,
+  // приводя к «ложным» коллизиям и «пропущенным» попаданиям.
+  let d = (to - from) % size;
   if (d >  size / 2) d -= size;
-  if (d < -size / 2) d += size;
+  else if (d < -size / 2) d += size;
   return d;
 }
 
@@ -793,6 +798,55 @@ class Particles {
 
 
 /* ------------------------------------------------------------
+   6b. ЛОГГЕР
+   ------------------------------------------------------------
+   Кольцевой буфер на N событий. При L — скачивает .txt.
+   Содержимое доступно через window.__game.log.dump() в консоли.
+   ------------------------------------------------------------ */
+class Logger {
+  constructor(capacity = 5000) {
+    this.capacity = capacity;
+    this.buffer = [];
+    this.startTime = (typeof performance !== 'undefined' ? performance.now() : Date.now());
+  }
+
+  push(type, msg) {
+    const now = (typeof performance !== 'undefined' ? performance.now() : Date.now());
+    const t = Math.round(now - this.startTime);
+    this.buffer.push(`[T+${t}ms] ${type}: ${msg}`);
+    if (this.buffer.length > this.capacity) {
+      this.buffer.splice(0, this.buffer.length - this.capacity);
+    }
+  }
+
+  dump() {
+    return this.buffer.join('\n');
+  }
+
+  download() {
+    try {
+      const text = this.dump();
+      const blob = new Blob([text], { type: 'text/plain;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      const ts = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+      a.href = url;
+      a.download = `oktonavty-log-${ts}.txt`;
+      a.style.display = 'none';
+      document.body.appendChild(a);
+      a.click();
+      setTimeout(() => {
+        URL.revokeObjectURL(url);
+        a.remove();
+      }, 1000);
+    } catch (err) {
+      console.error('[logger] download failed', err);
+    }
+  }
+}
+
+
+/* ------------------------------------------------------------
    7. ИГРА
    ------------------------------------------------------------ */
 class Game {
@@ -805,6 +859,9 @@ class Game {
     this.zoomIdx = 0;
     this._restoreZoomFromStorage();
     this.zoomMode = CONFIG.ZOOM_PRESETS[this.zoomIdx].mode;
+
+    this.log = new Logger(5000);
+    this._hbAccum = 0;
 
     this.audio = new AudioEngine(CONFIG.AUDIO_VOLUME);
     this.audio.setMusicVolume(CONFIG.MUSIC_VOLUME_DEFAULT);
@@ -826,6 +883,7 @@ class Game {
     this.camera = { x: 0, y: 0, __viewW: 0, __viewH: 0 };
 
     this.lastTime = 0;
+    this._lastDt = 16;
     this.elapsed  = 0;
 
     this.dirStack     = [];
@@ -1082,6 +1140,7 @@ class Game {
 
     this.activeEffects = { triple: 0, speed: 0, shield: 0 };
 
+    this.log.push('level.load', `idx=${index} name="${LEVELS[index]?.name || ''}" map=${this.map.width}x${this.map.height} spawn=(${sx},${sy}) enemies=${this.enemies.length} powerups=${this.powerups.length} autoSpawnPU=${this._powerupAutoSpawnEnabled}`);
     this.updateHud();
   }
 
@@ -1294,6 +1353,7 @@ class Game {
     if (down && key === ' ' && !e.repeat) { this.toggleAutopilot(); return; }
     if (down && key === 'm' && !e.repeat) { this.cycleZoom(); return; }
     if (down && key === 'n' && !e.repeat) { this.toggleMute(); return; }
+    if (down && key === 'l' && !e.repeat) { this.log.download(); return; }
 
     if (key === 'f' || key === 'enter' || key === 'j') {
       e.preventDefault();
@@ -1408,22 +1468,28 @@ class Game {
 
     const tile = this.map.getTileWorld(targetPx, targetPy);
     if (tile === CONFIG.SYMBOLS.WALL) {
+      this.log.push('wall.hit', `(${this.player.px.toFixed(2)},${this.player.py.toFixed(2)})→(${targetPx.toFixed(2)},${targetPy.toFixed(2)}) dir=${dir}`);
       this.onCollision(targetPx, targetPy);
       return true;
     }
 
-    // Враг в целевой клетке? — игрок сам себя убьёт шагом в него
-    const tcx = wrapInt(Math.floor(targetPx), this.map.width);
-    const tcy = wrapInt(Math.floor(targetPy), this.map.height);
+    // Враг в целевой клетке? — проверяем ВИЗУАЛЬНУЮ позицию (px/py),
+    // а не gx/gy: gx/gy у движущегося врага ещё указывает на старую клетку,
+    // что давало «ложные» смерти при шаге в покинутую клетку и пропуски
+    // реального контакта, когда враг уже «визуально» впереди.
     for (const enemy of this.enemies) {
       if (!enemy.alive) continue;
-      if (enemy.gx === tcx && enemy.gy === tcy) {
+      const edx = wrapDelta(enemy.px, targetPx, this.map.width);
+      const edy = wrapDelta(enemy.py, targetPy, this.map.height);
+      if (Math.abs(edx) < 0.6 && Math.abs(edy) < 0.6) {
+        this.log.push('coll.move', `target=(${targetPx.toFixed(2)},${targetPy.toFixed(2)}) enemy=(${enemy.px.toFixed(2)},${enemy.py.toFixed(2)}) gx=${enemy.gx},gy=${enemy.gy} dx=${edx.toFixed(2)} dy=${edy.toFixed(2)}`);
         this.onCaughtByEnemy(enemy);
         return true;
       }
     }
 
     const moveMult = this.activeEffects.speed > 0 ? CONFIG.POWERUPS.SPEED_MOVE_MULT : 1;
+    this.log.push('move', `(${this.player.px.toFixed(2)},${this.player.py.toFixed(2)})→(${targetPx.toFixed(2)},${targetPy.toFixed(2)}) dir=${dir}`);
     this.player.startMove(dx, dy, CONFIG.MOVE_DURATION * moveMult);
     return true;
   }
@@ -1469,6 +1535,7 @@ class Game {
 
     const fireMult = this.activeEffects.speed > 0 ? CONFIG.POWERUPS.SPEED_FIRE_MULT : 1;
     this.fireCooldown = CONFIG.FIRE_COOLDOWN * fireMult;
+    this.log.push('fire', `p=(${p.px.toFixed(2)},${p.py.toFixed(2)}) triple=${this.activeEffects.triple > 0 ? 'Y' : 'N'}`);
     this.audio.fire();
 
     for (let i = 0; i < 4; i++) {
@@ -1525,6 +1592,7 @@ class Game {
       if (Math.abs(dx) >= 2 || Math.abs(dy) >= 2) continue;
 
       if (Math.abs(dx) < 0.55 && Math.abs(dy) < 0.55) {
+        this.log.push('bullet.enemy', `p=(${p.x.toFixed(2)},${p.y.toFixed(2)}) e=(${e.px.toFixed(2)},${e.py.toFixed(2)}) dx=${dx.toFixed(2)} dy=${dy.toFixed(2)}`);
         this.killEnemy(e);
         p.alive = false;
         return;
@@ -1534,6 +1602,7 @@ class Game {
     // Стены
     const t = this.map.getTileWorld(p.x, p.y);
     if (t === CONFIG.SYMBOLS.WALL) {
+      this.log.push('bullet.wall', `p=(${p.x.toFixed(2)},${p.y.toFixed(2)})`);
       this.map.setTileWorld(p.x, p.y, CONFIG.SYMBOLS.WATER);
       this.particles.burst(p.x, p.y, 12, ['#00ffc8', '#eafff6']);
       this.audio.wallHit();
@@ -1542,8 +1611,11 @@ class Game {
   }
 
   killEnemy(enemy) {
+    if (!enemy.alive) return;
     enemy.alive = false;
     this.score += CONFIG.ENEMY_KILL_SCORE;
+
+    this.log.push('enemy.killed', `pos=(${enemy.px.toFixed(2)},${enemy.py.toFixed(2)}) gx=${enemy.gx},gy=${enemy.gy} score=${this.score}`);
 
     this.particles.burst(enemy.px, enemy.py, 16, ['#ff3b5c', '#ffb020', '#ffe0e6']);
     this.audio.enemyKilled();
@@ -1621,6 +1693,13 @@ class Game {
       const dir = this.chooseEnemyDirection(enemy, player);
       if (!dir) continue;
 
+      // Логируем только «близких» врагов: иначе буфер забьётся за минуту
+      const edxLog = wrapDelta(enemy.px, player.px, mapW);
+      const edyLog = wrapDelta(enemy.py, player.py, mapH);
+      if (Math.abs(edxLog) < 6 && Math.abs(edyLog) < 6) {
+        this.log.push('enemy.step', `gx=${enemy.gx},gy=${enemy.gy} pos=(${enemy.px.toFixed(2)},${enemy.py.toFixed(2)}) dir=${dir} dist_to_p=(${edxLog.toFixed(1)},${edyLog.toFixed(1)})`);
+      }
+
       const [dx, dy] = DIR_VECTORS[dir];
       enemy.startMove(dx, dy, mapW, mapH);
     }
@@ -1671,6 +1750,7 @@ class Game {
       if (Math.abs(dx) >= 2 || Math.abs(dy) >= 2) continue;
 
       if (Math.abs(dx) < 0.7 && Math.abs(dy) < 0.7) {
+        this.log.push('coll.walk', `player=(${px.toFixed(2)},${py.toFixed(2)}) enemy=(${enemy.px.toFixed(2)},${enemy.py.toFixed(2)}) dx=${dx.toFixed(2)} dy=${dy.toFixed(2)} hp=${this.player.hp}`);
         this.onCaughtByEnemy(enemy);
         return;
       }
@@ -1699,6 +1779,7 @@ class Game {
       const dy = wrapDelta(pw.py, py, this.map.height);
       if (Math.abs(dx) >= 2 || Math.abs(dy) >= 2) continue;
       if (Math.abs(dx) < 0.7 && Math.abs(dy) < 0.7) {
+        this.log.push('pu.pickup', `type=${pw.type} pw=(${pw.px.toFixed(2)},${pw.py.toFixed(2)}) player=(${px.toFixed(2)},${py.toFixed(2)}) dx=${dx.toFixed(2)} dy=${dy.toFixed(2)}`);
         this.applyPowerUp(pw);
       }
     }
@@ -1746,6 +1827,7 @@ class Game {
 
   die(px, py, message) {
     if (this.state !== 'playing') return;
+    this.log.push('death', `msg=${message} at=(${px.toFixed(2)},${py.toFixed(2)}) hp=${this.player.hp}`);
     this.state     = 'dead';
     this.autopilot = false;
     this.firing    = false;
@@ -1826,6 +1908,8 @@ class Game {
       }
     }
 
+    this.log.push('hp', `hp=${this.player.hp}/${CONFIG.PLAYER_MAX_HP} src=(${sourceX.toFixed(2)},${sourceY.toFixed(2)})`);
+
     if (this.player.hp <= 0) {
       this.die(this.player.px, this.player.py, 'ПЕРЕХВАЧЕН');
       return;
@@ -1860,6 +1944,7 @@ class Game {
 
     const next = this.levelIndex + 1;
     console.log(`[portal] Уровень ${this.levelIndex + 1}/${LEVELS.length} пройден → ${next < LEVELS.length ? `уровень ${next + 1}` : 'ФИНАЛ'}`);
+    this.log.push('portal', `from=${this.levelIndex + 1}/${LEVELS.length} portal=(${portalX},${portalY}) remain=${remain.toFixed(1)}s speedBonus=${speedBonus} score=${this.score}`);
 
     if (next >= LEVELS.length) {
       const hpBonus = this.player.hp * CONFIG.HP_BONUS_PER;
@@ -2009,6 +2094,7 @@ class Game {
 
     const dt = this.lastTime ? Math.min(now - this.lastTime, 100) : 16;
     this.lastTime = now;
+    this._lastDt = dt;
     this.elapsed += dt;
 
     try {
@@ -2016,6 +2102,7 @@ class Game {
       this.render(this.elapsed);
     } catch (err) {
       console.error('[game loop]', err);
+      try { this.log.push('error', String(err && err.message || err)); } catch (_) {}
     }
   }
 
@@ -2100,7 +2187,36 @@ class Game {
       }
     }
 
+    this._heartbeat(dt);
     this.updateCamera(dt);
+  }
+
+  _heartbeat(dt) {
+    this._hbAccum += dt;
+    if (this._hbAccum < 2000) return;
+    this._hbAccum = 0;
+
+    const px = this.player.px;
+    const py = this.player.py;
+    const W = this.map.width;
+    const H = this.map.height;
+
+    let nearest = 'none';
+    let bestD2 = Infinity;
+    for (let i = 0; i < this.enemies.length; i++) {
+      const e = this.enemies[i];
+      if (!e.alive) continue;
+      const dx = wrapDelta(e.px, px, W);
+      const dy = wrapDelta(e.py, py, H);
+      const d2 = dx * dx + dy * dy;
+      if (d2 < bestD2) {
+        bestD2 = d2;
+        nearest = `gx${e.gx},gy${e.gy} dx=${dx.toFixed(1)} dy=${dy.toFixed(1)}`;
+      }
+    }
+
+    const fps = this._lastDt > 0 ? Math.round(1000 / this._lastDt) : 0;
+    this.log.push('hb', `p=(${px.toFixed(2)},${py.toFixed(2)}) hp=${this.player.hp} enemies=${this.enemies.length} bullets=${this.projectiles.length} powerups=${this.powerups.length} nearest=${nearest} fps≈${fps}`);
   }
 
   render(time) {
