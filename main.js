@@ -58,6 +58,38 @@ function findFreeCell(map, cx, cy, maxRadius = 8) {
   return null;
 }
 
+/**
+ * Безопасная точка спавна: не стена, не портал и не соседняя с порталом.
+ * Критично для перехода между уровнями: если спавн попадает на клетку
+ * портала следующего уровня, игрок тут же переходит дальше — каскад.
+ */
+function findSafeSpawn(map, cx, cy, maxRadius = 12) {
+  const isSafe = (x, y) => {
+    const xx = wrapInt(x, map.width);
+    const yy = wrapInt(y, map.height);
+    const t = map.getTile(xx, yy);
+    if (t === CONFIG.SYMBOLS.WALL || t === CONFIG.SYMBOLS.PORTAL) return false;
+    // Не спавним вплотную к порталу (4 соседа по сторонам)
+    const dirs = [[1, 0], [-1, 0], [0, 1], [0, -1]];
+    for (const [dx, dy] of dirs) {
+      const t2 = map.getTile(wrapInt(xx + dx, map.width), wrapInt(yy + dy, map.height));
+      if (t2 === CONFIG.SYMBOLS.PORTAL) return false;
+    }
+    return true;
+  };
+  if (isSafe(cx, cy)) return { x: cx, y: cy };
+
+  for (let r = 1; r <= maxRadius; r++) {
+    for (let dx = -r; dx <= r; dx++) {
+      for (let dy = -r; dy <= r; dy++) {
+        if (Math.abs(dx) !== r && Math.abs(dy) !== r) continue;
+        if (isSafe(cx + dx, cy + dy)) return { x: cx + dx, y: cy + dy };
+      }
+    }
+  }
+  return null;
+}
+
 function shuffleInPlace(arr) {
   for (let i = arr.length - 1; i > 0; i--) {
     const j = (Math.random() * (i + 1)) | 0;
@@ -394,10 +426,20 @@ class Player {
     if (this.moveT >= 1) this.onArrive?.(this.px, this.py);
   }
 
-  render(ctx, tile, cam, time, mode = 'full') {
+  render(ctx, tile, cam, time, mode = 'full', mapW = 0, mapH = 0) {
     if (this.invulnTimer > 0 && Math.floor(time / 80) % 2 === 0) return;
-    const cx = (this.px - cam.x) * tile;
-    const cy = (this.py - cam.y) * tile;
+
+    // В overview лодка ходит по бесконечной сетке (px не зацикливается),
+    // а камера прибита к (0,0) — позицию надо обернуть, иначе лодка
+    // «уезжает» за край и пропадает.
+    let px = this.px;
+    let py = this.py;
+    if (mode === 'overview' && mapW > 0 && mapH > 0) {
+      px = wrapInt(px, mapW);
+      py = wrapInt(py, mapH);
+    }
+    const cx = (px - cam.x) * tile;
+    const cy = (py - cam.y) * tile;
 
     if (mode === 'overview') {
       // На «далеко» — маленький яркий треугольник-маркер
@@ -517,16 +559,19 @@ class Enemy {
   }
 
   render(ctx, tile, cam, time, mapW, mapH, mode = 'full') {
-    // «Правильная» позиция рендера: ближайшая к камере через wrap.
-    let wx = this.px;
-    let wy = this.py;
-    const dx = wrapDelta(cam.x, wx, mapW);
-    const dy = wrapDelta(cam.y, wy, mapH);
-    wx = cam.x + dx;
-    wy = cam.y + dy;
-
-    const cx = (wx - cam.x) * tile;
-    const cy = (wy - cam.y) * tile;
+    let cx, cy;
+    if (mode === 'overview') {
+      // В overview камера прибита к (0,0) — берём прямые координаты,
+      // оборачивая на случай выхода за верх (py мог стать отрицательным).
+      cx = wrapInt(this.px, mapW) * tile;
+      cy = wrapInt(this.py, mapH) * tile;
+    } else {
+      // Следящая камера: ближайшая к камере репрезентация через wrap
+      const wx = cam.x + wrapDelta(cam.x, this.px, mapW);
+      const wy = cam.y + wrapDelta(cam.y, this.py, mapH);
+      cx = (wx - cam.x) * tile;
+      cy = (wy - cam.y) * tile;
+    }
 
     // Если за пределами экрана — не рисуем (быстрый отсев)
     if (cx < -tile || cx > cam.__viewW + tile || cy < -tile || cy > cam.__viewH + tile) {
@@ -596,15 +641,16 @@ class PowerUp {
   }
 
   render(ctx, tile, cam, time, mapW, mapH, mode = 'full') {
-    let wx = this.px;
-    let wy = this.py;
-    const dx = wrapDelta(cam.x, wx, mapW);
-    const dy = wrapDelta(cam.y, wy, mapH);
-    wx = cam.x + dx;
-    wy = cam.y + dy;
-
-    const cx = (wx - cam.x) * tile;
-    const cy = (wy - cam.y) * tile;
+    let cx, cy;
+    if (mode === 'overview') {
+      cx = wrapInt(this.px, mapW) * tile;
+      cy = wrapInt(this.py, mapH) * tile;
+    } else {
+      const wx = cam.x + wrapDelta(cam.x, this.px, mapW);
+      const wy = cam.y + wrapDelta(cam.y, this.py, mapH);
+      cx = (wx - cam.x) * tile;
+      cy = (wy - cam.y) * tile;
+    }
 
     if (cx < -tile || cx > cam.__viewW + tile || cy < -tile || cy > cam.__viewH + tile) return;
 
@@ -828,6 +874,7 @@ class Game {
 
     this.resize();
     this.loadLevel(levelIndex);
+    console.log(`[oktonavty] Загружено уровней: ${LEVELS.length}`);
     this.updateHud();
     this.updateMuteButton();
     this.updateMusicButton();
@@ -991,8 +1038,10 @@ class Game {
       sx = Math.floor(this.map.width / 2);
       sy = Math.floor(this.map.height * 0.85);
     }
-    const free = findFreeCell(this.map, sx, sy, 10);
-    if (free) { sx = free.x; sy = free.y; }
+    // Безопасный спавн: не стена, не портал и не соседняя с порталом клетка.
+    // Предотвращает каскадные переходы между уровнями.
+    const safe = findSafeSpawn(this.map, sx, sy, 12) || findFreeCell(this.map, sx, sy, 12);
+    if (safe) { sx = safe.x; sy = safe.y; }
     this.player.spawn(sx, sy);
 
     // 2) Собираем точки спавна врагов:
@@ -1157,28 +1206,47 @@ class Game {
 
     let tile, viewTilesW, viewTilesH;
 
+    // --- Overview: растягиваем всю карту на весь экран ---
+    // Внутреннее разрешение фиксировано (BASE_TILE на тайл), а CSS-размер
+    // равен доступной области. Браузер растянет битмап по обеим осям —
+    // пропорции исказятся, зато карта займёт весь экран.
     if (preset.mode === 'overview' && this.map) {
-      // Вписываем всю карту в экран, сохраняя пропорции тайла
-      const tileX = Math.floor(availW / this.map.width);
-      const tileY = Math.floor(availH / this.map.height);
-      tile = Math.max(2, Math.min(tileX, tileY));
-      tile = Math.min(tile, 40);
-      viewTilesW = this.map.width;
-      viewTilesH = this.map.height;
-    } else {
-      const targetH = preset.tilesH || CONFIG.TARGET_TILES_H || 20;
-      tile = Math.round(availH / targetH);
-      tile = Math.max(CONFIG.MIN_TILE, Math.min(CONFIG.MAX_TILE, tile));
+      const BASE_TILE = 4;
+      const intW = this.map.width  * BASE_TILE;
+      const intH = this.map.height * BASE_TILE;
 
-      viewTilesW = Math.max(6, Math.floor(availW / tile));
+      this.tile       = BASE_TILE;
+      this.viewTilesW = this.map.width;
+      this.viewTilesH = this.map.height;
+
+      this.canvas.width  = Math.round(intW * dpr);
+      this.canvas.height = Math.round(intH * dpr);
+      this.canvas.style.width  = Math.max(1, availW) + 'px';
+      this.canvas.style.height = Math.max(1, availH) + 'px';
+
+      this.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+      this.viewW = intW;
+      this.viewH = intH;
+
+      this.camera.__viewW = intW;
+      this.camera.__viewH = intH;
+      return;
+    }
+
+    // --- Близко / Средне: обычный режим ---
+    const targetH = preset.tilesH || CONFIG.TARGET_TILES_H || 20;
+    tile = Math.round(availH / targetH);
+    tile = Math.max(CONFIG.MIN_TILE, Math.min(CONFIG.MAX_TILE, tile));
+
+    viewTilesW = Math.max(6, Math.floor(availW / tile));
+    viewTilesH = Math.max(8, Math.floor(availH / tile));
+
+    const maxW = preset.maxTilesW || CONFIG.MAX_TILES_W;
+    if (viewTilesW > maxW) {
+      viewTilesW = maxW;
+      tile = Math.floor(availW / viewTilesW);
       viewTilesH = Math.max(8, Math.floor(availH / tile));
-
-      const maxW = preset.maxTilesW || CONFIG.MAX_TILES_W;
-      if (viewTilesW > maxW) {
-        viewTilesW = maxW;
-        tile = Math.floor(availW / viewTilesW);
-        viewTilesH = Math.max(8, Math.floor(availH / tile));
-      }
     }
 
     this.tile       = tile;
@@ -1224,8 +1292,8 @@ class Game {
 
     if (down && key === 'r') { if (!e.repeat) this.restart(); return; }
     if (down && key === ' ' && !e.repeat) { this.toggleAutopilot(); return; }
-    if (down && key === 'm' && !e.repeat) { this.toggleMute(); return; }
-    if (down && key === 'v' && !e.repeat) { this.cycleZoom(); return; }
+    if (down && key === 'm' && !e.repeat) { this.cycleZoom(); return; }
+    if (down && key === 'n' && !e.repeat) { this.toggleMute(); return; }
 
     if (key === 'f' || key === 'enter' || key === 'j') {
       e.preventDefault();
@@ -1450,14 +1518,12 @@ class Game {
       const e = enemies[i];
       if (!e.alive) continue;
 
-      // Быстрый reject по грубой дистанции (без wrap)
-      const rawDx = p.x - e.px;
-      const rawDy = p.y - e.py;
-      if (rawDx * rawDx + rawDy * rawDy > 4) continue;
-
-      // Точная проверка с wrap
+      // Отсев на wrap-расстоянии (иначе враг на «другом конце» карты
+      // визуально рядом, а пуля его не задевает)
       const dx = wrapDelta(e.px, p.x, this.map.width);
       const dy = wrapDelta(e.py, p.y, this.map.height);
+      if (Math.abs(dx) >= 2 || Math.abs(dy) >= 2) continue;
+
       if (Math.abs(dx) < 0.55 && Math.abs(dy) < 0.55) {
         this.killEnemy(e);
         p.alive = false;
@@ -1485,15 +1551,20 @@ class Game {
     this.updateHud();
   }
 
-  renderProjectiles(ctx, tile, cam, mode = 'full') {
+  renderProjectiles(ctx, tile, cam, mode = 'full', mapW = 0, mapH = 0) {
     if (!this.projectiles.length) return;
 
     ctx.save();
     ctx.globalCompositeOperation = 'lighter';
 
     for (const p of this.projectiles) {
-      const sx = (p.x - cam.x) * tile;
-      const sy = (p.y - cam.y) * tile;
+      let px = p.x, py = p.y;
+      if (mode === 'overview' && mapW > 0 && mapH > 0) {
+        px = wrapInt(px, mapW);
+        py = wrapInt(py, mapH);
+      }
+      const sx = (px - cam.x) * tile;
+      const sy = (py - cam.y) * tile;
 
       if (mode === 'overview') {
         // На «далеко» — маленький вертикальный штрих
@@ -1593,12 +1664,12 @@ class Game {
     for (const enemy of this.enemies) {
       if (!enemy.alive) continue;
 
-      const rawDx = px - enemy.px;
-      const rawDy = py - enemy.py;
-      if (rawDx * rawDx + rawDy * rawDy > 4) continue;
-
+      // Wrap-расстояние: игрок и враг визуально рядом через шов карты
+      // должны реально сталкиваться
       const dx = wrapDelta(enemy.px, px, this.map.width);
       const dy = wrapDelta(enemy.py, py, this.map.height);
+      if (Math.abs(dx) >= 2 || Math.abs(dy) >= 2) continue;
+
       if (Math.abs(dx) < 0.7 && Math.abs(dy) < 0.7) {
         this.onCaughtByEnemy(enemy);
         return;
@@ -1623,11 +1694,10 @@ class Game {
 
     for (const pw of this.powerups) {
       if (!pw.alive) continue;
-      const rawDx = px - pw.px;
-      const rawDy = py - pw.py;
-      if (rawDx * rawDx + rawDy * rawDy > 4) continue;
+      // Wrap-расстояние: подбор через шов карты должен срабатывать
       const dx = wrapDelta(pw.px, px, this.map.width);
       const dy = wrapDelta(pw.py, py, this.map.height);
+      if (Math.abs(dx) >= 2 || Math.abs(dy) >= 2) continue;
       if (Math.abs(dx) < 0.7 && Math.abs(dy) < 0.7) {
         this.applyPowerUp(pw);
       }
@@ -1781,11 +1851,15 @@ class Game {
     this.shake.amount = 8;
     this.projectiles.length = 0;
     this.firing = false;
+    this.autopilot = false;  // сброс на каждом переходе: предотвращает
+                              // каскадные переходы, если игрок окажется
+                              // рядом со следующим порталом
 
     this.audio.portal();
     if (navigator.vibrate) navigator.vibrate(20);
 
     const next = this.levelIndex + 1;
+    console.log(`[portal] Уровень ${this.levelIndex + 1}/${LEVELS.length} пройден → ${next < LEVELS.length ? `уровень ${next + 1}` : 'ФИНАЛ'}`);
 
     if (next >= LEVELS.length) {
       const hpBonus = this.player.hp * CONFIG.HP_BONUS_PER;
@@ -2050,10 +2124,10 @@ class Game {
     this.renderEnemies(ctx, this.tile, this.camera, time, this.zoomMode);
 
     if (this.state !== 'dead') {
-      this.player.render(ctx, this.tile, this.camera, time, this.zoomMode);
+      this.player.render(ctx, this.tile, this.camera, time, this.zoomMode, this.map.width, this.map.height);
     }
 
-    this.renderProjectiles(ctx, this.tile, this.camera, this.zoomMode);
+    this.renderProjectiles(ctx, this.tile, this.camera, this.zoomMode, this.map.width, this.map.height);
 
     // На «далеко» частицы (субпиксельные на 4-пиксельном тайле) — пропускаем
     if (this.zoomMode !== 'overview') {

@@ -3,7 +3,7 @@
    Стратегия: cache-first с фолбэком в сеть и кэшированием ответа.
    ============================================================ */
 
-const CACHE_NAME = 'oktonavty-v11';  // было v10
+const CACHE_NAME = 'oktonavty-v12';  // было v11
 
 const ASSETS = [
   './',
