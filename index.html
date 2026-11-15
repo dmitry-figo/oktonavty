@@ -15,6 +15,17 @@
   <link rel="icon" type="image/svg+xml" href="icons/icon.svg">
   <link rel="apple-touch-icon" href="icons/icon.svg">
   <link rel="stylesheet" href="style.css">
+
+  <!-- Three.js: ES-модуль через importmap. Вендорить локально позже
+       (сейчас CDN для быстрой итерации, при переходе на офлайн — скачать
+       three.module.js в vendor/ и поменять URL). -->
+  <script type="importmap">
+  {
+    "imports": {
+      "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js"
+    }
+  }
+  </script>
 </head>
 <body>
   <div id="app">
@@ -37,11 +48,14 @@
     </header>
 	
     <main id="stage">
-      <!-- Обёртка: canvas + кнопка огня в её углу -->
+      <!-- 2D-канвас (flat / iso). Кнопка FIRE вынесена на stage —
+           чтобы оставаться видимой и в 3D-режиме. -->
       <div id="game-wrap">
         <canvas id="game"></canvas>
-        <button id="btn-fire" class="btn-fire" aria-label="Огонь">FIRE</button>
       </div>
+      <!-- 3D-канвас: WebGL. Скрыт по умолчанию, включается в 3D-видах. -->
+      <canvas id="game-3d"></canvas>
+      <button id="btn-fire" class="btn-fire" aria-label="Огонь">FIRE</button>
       <div id="overlay" class="hidden"></div>
     </main>
 
@@ -64,5 +78,9 @@
   <script src="renderer-flat.js"></script>
   <script src="renderer-iso.js"></script>
   <script src="main.js"></script>
+  <!-- Three.js рендерер подключается ПОСЛЕ main.js: модуль выполняется
+       отложенно, а main.js лениво инициализирует его при первом
+       включении 3D-режима. -->
+  <script type="module" src="renderer-three.js"></script>
 </body>
 </html>	

@@ -176,12 +176,31 @@ canvas {
   #controls { display: none; }
 }
 
-/* ---------- Обёртка canvas + кнопка огня ---------- */
+/* ---------- Обёртка canvas (2D) ---------- */
 #game-wrap {
   position: relative;
   display: inline-block;
   /* Обёртка плотно обтягивает canvas: отступов нет */
   line-height: 0;
+}
+
+/* ---------- 3D-канвас (WebGL), скрыт по умолчанию ---------- */
+#game-3d {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: none;
+  z-index: 5;
+  border-radius: 4px;
+  background: #040a12;
+}
+#game-3d.active {
+  display: block;
+}
+/* Когда 3D активен, прячем 2D-обёртку, чтобы не мешала кликам и не светилась. */
+#stage.stage-3d #game-wrap {
+  display: none;
 }
 
 /* Кнопка огня (видна всегда, но особенно полезна на тач-экранах) */

@@ -722,9 +722,16 @@ class Game {
     this.log = new Logger(5000);
     this._hbAccum = 0;
 
-    // Рендереры: плоский и изометрический
+    // Рендереры: плоский и изометрический (всегда)
     this.rendererFlat = new FlatRenderer(this);
     this.rendererIso  = new IsoRenderer(this);
+
+    // Three.js рендерер — ленивая инициализация при первом 3D-виде.
+    // window.ThreeRenderer появится после загрузки ES-модуля
+    // renderer-three.js (он подключён после main.js и выполняется defer).
+    this.rendererThree = null;
+    this.canvas3d = document.getElementById('game-3d');
+    this._threeInitAttempts = 0;
 
     this.audio = new AudioEngine(CONFIG.AUDIO_VOLUME);
     this.audio.setMusicVolume(CONFIG.MUSIC_VOLUME_DEFAULT);
@@ -797,6 +804,7 @@ class Game {
     this.resize();
     this.loadLevel(levelIndex);
     console.log(`[oktonavty] Загружено уровней: ${LEVELS.length}`);
+    this._syncActiveCanvas();
     this.updateHud();
     this.updateMuteButton();
     this.updateMusicButton();
@@ -884,6 +892,7 @@ class Game {
     this.audio.uiClick();
     this.resize();
     this._snapCamera();
+    this._syncActiveCanvas();
     this.updateViewButton();
     this.updateHud();
   }
@@ -922,8 +931,51 @@ class Game {
     this.audio.uiClick();
     this.resize();
     this._snapCamera();
+    this._syncActiveCanvas();
     this.updateViewButton();
     this.updateHud();
+  }
+
+  /**
+   * Переключает видимость 2D- и 3D-канвасов по текущему виду.
+   * Вызывается после cycleView / cycleEngine / loadLevel.
+   */
+  _syncActiveCanvas() {
+    const view = CONFIG.VIEW_MODES[this.viewIdx] || CONFIG.VIEW_MODES[0];
+    const isThree = (view.engine === 'three');
+    const stage = document.getElementById('stage');
+    if (stage) stage.classList.toggle('stage-3d', isThree);
+
+    if (this.canvas3d) {
+      this.canvas3d.classList.toggle('active', isThree);
+    }
+
+    if (isThree) {
+      this._ensureThree();
+      if (this.rendererThree) this.rendererThree.resize();
+    }
+  }
+
+  /**
+   * Ленивая инициализация Three.js-рендерера.
+   * Первый вызов может прийти до загрузки ES-модуля — тогда просто
+   * ничего не делаем, следующий кадр попробует снова (не более 20 раз).
+   */
+  _ensureThree() {
+    if (this.rendererThree) return;
+    if (this._threeInitAttempts > 20) return;
+    this._threeInitAttempts++;
+
+    if (typeof window.ThreeRenderer !== 'function') return;
+    if (!this.canvas3d) return;
+
+    try {
+      this.rendererThree = new window.ThreeRenderer(this, this.canvas3d);
+      console.log('[three] renderer initialized');
+    } catch (err) {
+      console.error('[three] init failed', err);
+      try { this.log.push('three', `init failed: ${err && err.message || err}`); } catch (_) {}
+    }
   }
 
   updateViewButton() {
@@ -1187,6 +1239,10 @@ class Game {
     this.score      = 0;
     this.loadLevel(this.levelIndex);
     this.audio.startMusic('level');
+    if (this.rendererThree) {
+      try { this.rendererThree._rebuildWalls(); } catch (_) {}
+    }
+    this._syncActiveCanvas();
     this.updateHud();
   }
 
@@ -1196,6 +1252,13 @@ class Game {
     const dpr   = Math.min(window.devicePixelRatio || 1, 2);
     const stage = document.getElementById('stage');
     if (!stage) return;
+
+    // Three.js сам управляет размером своего canvas; зовём его resize
+    // независимо от ветки 2D, чтобы при возврате из 3D в 2D и обратно
+    // размеры были актуальны.
+    if (this.rendererThree) {
+      try { this.rendererThree.resize(); } catch (_) {}
+    }
 
     const availW = stage.clientWidth  - CONFIG.STAGE_MARGIN;
     const availH = stage.clientHeight - CONFIG.STAGE_MARGIN;
@@ -1547,6 +1610,10 @@ class Game {
     if (t === CONFIG.SYMBOLS.WALL) {
       this.log.push('bullet.wall', `p=(${p.x.toFixed(2)},${p.y.toFixed(2)})`);
       this.map.setTileWorld(p.x, p.y, CONFIG.SYMBOLS.WATER);
+      // Сообщаем Three.js-рендереру, что стена на (p.x, p.y) разрушена.
+      if (this.rendererThree) {
+        try { this.rendererThree.updateWall(p.x, p.y); } catch (_) {}
+      }
       this.particles.burst(p.x, p.y, 12, ['#00ffc8', '#eafff6']);
       this.audio.wallHit();
       p.alive = false;
@@ -1863,6 +1930,12 @@ class Game {
       this.levelIndex = next;
       this.loadLevel(next, portalX, portalY);
       this.state = 'playing';
+      // После загрузки нового уровня нужно пересобрать InstancedMesh стен
+      // и пере-синхронизировать canvas (на случай, если текущий вид 3D).
+      if (this.rendererThree) {
+        try { this.rendererThree._rebuildWalls(); } catch (_) {}
+      }
+      this._syncActiveCanvas();
       this.updateHud();
     }, 300);
   }
@@ -2139,9 +2212,20 @@ class Game {
         break;
       case 'three':
       default:
-        // Этап 0: Three.js ещё не подключён — fallback на iso с тем же detail,
-        // чтобы 3D-режимы не «проваливались» в чёрный экран.
-        this.rendererIso.render(ctx, time);
+        // 3D-режим. Пробуем лениво поднять Three.js-рендерер (модуль
+        // мог ещё не догрузиться — тогда пробуем снова на след. кадре).
+        this._ensureThree();
+        if (this.rendererThree) {
+          try {
+            this.rendererThree.render(time);
+          } catch (err) {
+            console.error('[three] render failed', err);
+            this.rendererIso.render(ctx, time); // fallback на iso
+          }
+        } else {
+          // Пока Three.js не готов — рисуем iso, чтобы не было пустого кадра.
+          this.rendererIso.render(ctx, time);
+        }
         break;
     }
 
