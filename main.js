@@ -323,36 +323,51 @@ class GameMap {
     const inset = Math.max(1, tile * 0.06);
     const size = tile - inset * 2;
     const topY = py - H;
+    const faceBottom = topY + size + H;
 
-    // Верхняя грань (крышка)
-    const topColor = mode === 'simple' ? CONFIG.COLORS.wallFill : '#1a3a52';
-    ctx.fillStyle = topColor;
-    ctx.fillRect(px + inset, topY + inset, size, size);
+    // 1) Тень на «полу» — тонкая тёмная полоса под передней гранью
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.35)';
+    ctx.fillRect(px + inset, faceBottom - tile * 0.02, size, tile * 0.10);
 
-    // Передняя грань (фасад)
-    ctx.fillStyle = CONFIG.COLORS.wallFill;
-    ctx.fillRect(px + inset, topY + inset + size, size, H);
+    // 2) Передняя грань (тёмная, «фасад»)
+    ctx.fillStyle = '#0a1822';
+    ctx.fillRect(px + inset, topY + size, size, H);
 
-    // Лёгкий блик на верхней грани
-    ctx.fillStyle = 'rgba(255, 255, 255, 0.045)';
-    ctx.fillRect(px + inset, topY + inset, size, size * 0.18);
+    // 3) Верхняя грань (светлая — «крышка»)
+    ctx.fillStyle = '#255273';
+    ctx.fillRect(px + inset, topY, size, size);
 
-    if (mode === 'simple') {
+    // 4) Блик на верхней грани (имитация отражения неба)
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.10)';
+    ctx.fillRect(px + inset, topY, size, size * 0.22);
+
+    // 5) Вертикальная линия-стык между гранями (тёмная, для объёма)
+    ctx.strokeStyle = 'rgba(0, 0, 0, 0.5)';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(px + inset, topY + size + 0.5);
+    ctx.lineTo(px + inset + size, topY + size + 0.5);
+    ctx.stroke();
+
+    // 6) Неоновая обводка — только в «полном» режиме
+    if (mode !== 'simple') {
       ctx.strokeStyle = CONFIG.COLORS.wallStroke;
+      ctx.lineWidth = Math.max(1, tile * 0.05);
+      // контур верхней грани
+      ctx.strokeRect(px + inset, topY, size, size);
+      // вертикальные рёбра передней грани
+      ctx.beginPath();
+      ctx.moveTo(px + inset + 0.5, topY + size);
+      ctx.lineTo(px + inset + 0.5, faceBottom);
+      ctx.moveTo(px + inset + size - 0.5, topY + size);
+      ctx.lineTo(px + inset + size - 0.5, faceBottom);
+      ctx.stroke();
+    } else {
+      // в simple — только тонкий контур верхней грани без свечения
+      ctx.strokeStyle = 'rgba(0, 255, 200, 0.18)';
       ctx.lineWidth = 1;
-      ctx.strokeRect(px + inset + 0.5, topY + inset + 0.5, size - 1, size - 1);
-      ctx.strokeRect(px + inset + 0.5, topY + inset + size + 0.5, size - 1, H - 1);
-      return;
+      ctx.strokeRect(px + inset + 0.5, topY + 0.5, size - 1, size - 1);
     }
-
-    ctx.save();
-    ctx.strokeStyle = CONFIG.COLORS.wallStroke;
-    ctx.lineWidth = Math.max(1, tile * 0.07);
-    ctx.shadowBlur = tile * 0.35;
-    ctx.shadowColor = CONFIG.COLORS.wallGlow;
-    ctx.strokeRect(px + inset, topY + inset, size, size);
-    ctx.strokeRect(px + inset, topY + inset + size, size, H);
-    ctx.restore();
   }
 
   _drawPortal(ctx, px, py, tile, time, mode = 'full') {
@@ -2409,7 +2424,7 @@ class Game {
     const W = this.map.width;
     const H = this.map.height;
     const mode = this.zoomMode;
-    const H_WALL = tile * 0.6;
+    const H_WALL = tile * 0.75;
     const H_UNIT = tile * 0.15;
 
     const camX = Math.floor(cam.x);
@@ -2440,19 +2455,22 @@ class Game {
 
     // --- Построчный обход ---
     // Строки: от -1 (для стен, чьи «головы» заходят сверху) до yLimit+1.
+    // ВАЖНО: wy = camY + sy может быть отрицательным или > H. Строка юнита
+    // сравнивается через wrapInt с тем же wrapInt(wy, H) — иначе после
+    // перехода игрока через шов карты юниты перестают рисоваться (это был
+    // баг «лодка исчезает»).
     for (let sy = -1; sy <= yLimit + 1; sy++) {
       const wy = camY + sy;
+      const wyW = wrapInt(wy, H);
       const screenY = (sy - fracY) * tile;
 
-      // 1) Стены на этой строке (только в диапазоне 0..yLimit+1, чтобы не гонять зря)
-      if (sy >= -1 && sy <= yLimit + 1) {
-        for (let sx = 0; sx < xLimit; sx++) {
-          const wx = camX + sx;
-          const ch = this.map.grid[wrapInt(wy, H)][wrapInt(wx, W)];
-          if (ch !== CONFIG.SYMBOLS.WALL) continue;
-          const screenX = (sx - fracX) * tile;
-          this.map._drawWallIso(ctx, screenX, screenY, tile, H_WALL, mode);
-        }
+      // 1) Стены на этой строке
+      for (let sx = 0; sx < xLimit; sx++) {
+        const wx = camX + sx;
+        const ch = this.map.grid[wyW][wrapInt(wx, W)];
+        if (ch !== CONFIG.SYMBOLS.WALL) continue;
+        const screenX = (sx - fracX) * tile;
+        this.map._drawWallIso(ctx, screenX, screenY, tile, H_WALL, mode);
       }
 
       // 2) Портал и юниты — только для видимых строк
@@ -2461,7 +2479,7 @@ class Game {
       // Портал — на полу
       for (let sx = 0; sx < xLimit; sx++) {
         const wx = camX + sx;
-        const ch = this.map.grid[wrapInt(wy, H)][wrapInt(wx, W)];
+        const ch = this.map.grid[wyW][wrapInt(wx, W)];
         if (ch === CONFIG.SYMBOLS.PORTAL) {
           const screenX = (sx - fracX) * tile;
           this.map._drawPortal(ctx, screenX, screenY, tile, time, mode);
@@ -2473,18 +2491,18 @@ class Game {
 
       if (this.state !== 'dead') {
         const pRow = wrapInt(Math.floor(this.player.py), H);
-        if (pRow === wy) {
+        if (pRow === wyW) {
           rowEntities.push({ kind: 'player', x: this.player.px });
         }
       }
       for (const e of this.enemies) {
         if (!e.alive) continue;
-        if (wrapInt(Math.floor(e.py), H) !== wy) continue;
+        if (wrapInt(Math.floor(e.py), H) !== wyW) continue;
         rowEntities.push({ kind: 'enemy', obj: e, x: e.px });
       }
       for (const pw of this.powerups) {
         if (!pw.alive) continue;
-        if (wrapInt(Math.floor(pw.py), H) !== wy) continue;
+        if (wrapInt(Math.floor(pw.py), H) !== wyW) continue;
         rowEntities.push({ kind: 'pu', obj: pw, x: pw.px });
       }
       if (!rowEntities.length) continue;
