@@ -1,25 +1,17 @@
 /* ============================================================
-   ОКТОНАВТЫ — Three.js рендерер (Этап 1 + минимальные юниты).
-   Настоящая 3D-сцена: изометрическая OrthographicCamera,
-   InstancedMesh для стен, простые Mesh для юнитов.
-
-   Подключается как ES-модуль через importmap. Экспортирует
-   window.ThreeRenderer, чтобы обычный (не модульный) main.js
-   мог лениво инициализировать его при первом включении
-   3D-режима.
-
-   Структура данных остаётся прежней: game.map.grid (символы),
-   game.player.px/py (мировые координаты), game.enemies,
-   game.powerups, game.projectiles. Рендерер только читает.
+   ОКТОНАВТЫ — Three.js рендерер (Этап 2: Перспектива + Спрайты).
+   Настоящая 3D-сцена: PerspectiveCamera позади игрока (вид
+   вертикального скроллера), InstancedMesh для стен,
+   CanvasTexture-спрайты для юнитов (сохраняют 2D-стиль).
    ============================================================ */
 
 import * as THREE from 'three';
 
 const COLORS = {
-  bg:         0x040a12,
-  fog:        0x040a12,
-  floor:      0x08141d,
-  grid:       0x00ffc8,
+  bg:         0x06121c,
+  fog:        0x06121c,
+  floor:      0x0a1a26,
+  grid:       0x00e5ff,
   wallTop:    0x255273,
   wallSide:   0x0a1822,
   wallEmissive: 0x00ffc8,
@@ -53,25 +45,31 @@ class ThreeRenderer {
     });
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     this.renderer.setClearColor(COLORS.bg, 1);
-    this.renderer.shadowMap.enabled = false; // Этап 1 — без теней (производительность)
 
     // --- Scene ---
     this.scene = new THREE.Scene();
     this.scene.background = new THREE.Color(COLORS.bg);
-    this.scene.fog = new THREE.Fog(COLORS.fog, 18, 55);
+    // Туман подальше, чтобы стены не сливались в кашу
+    this.scene.fog = new THREE.Fog(COLORS.fog, 20, 60);
 
-    // --- Camera (изометрия ~35.26°) ---
-    // Ortho: масштаб = 1 клетка ≈ 1 юнит мира.
-    this.ISO_DIST = 25;
-    this.VIEW_TILES = 22;     // тайлов по вертикали экрана
-    this.camera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0.1, 200);
-    this.camera.position.set(this.ISO_DIST, this.ISO_DIST, this.ISO_DIST);
+    // --- Camera (Перспектива вертикального скроллера) ---
+    this.VIEW_TILES = 18;     // условно тайлов по вертикали экрана
+    this.camera = new THREE.PerspectiveCamera(60, 1, 0.1, 200);
+    // Камера будет позиционироваться в _updateCamera()
 
     // --- Lights ---
-    this.scene.add(new THREE.AmbientLight(0xffffff, 0.55));
-    const sun = new THREE.DirectionalLight(0xffffff, 0.75);
-    sun.position.set(8, 20, 6);
+    // Более яркое окружение, чтобы вытащить из темноты
+    this.scene.add(new THREE.AmbientLight(0xffffff, 1.2));
+    
+    // Направленный свет (солнце) сверху-слева
+    const sun = new THREE.DirectionalLight(0xffffff, 1.5);
+    sun.position.set(15, 25, 10);
     this.scene.add(sun);
+
+    // Цветной контровой свет сзади для неона
+    const rim = new THREE.DirectionalLight(0x00ffc8, 0.8);
+    rim.position.set(-10, 10, -20);
+    this.scene.add(rim);
 
     // --- Floor ---
     // Плоскость размером с весь мир; для 3D-режима мир «бесконечный»,
@@ -85,21 +83,20 @@ class ThreeRenderer {
     this.scene.add(this.floor);
 
     this.grid = new THREE.GridHelper(200, 200, COLORS.grid, COLORS.grid);
-    this.grid.material.opacity = 0.08;
+    this.grid.material.opacity = 0.12;
     this.grid.material.transparent = true;
     this.grid.position.y = 0;
     this.scene.add(this.grid);
 
     // --- Walls: InstancedMesh ---
-    // Один BoxGeometry на все стены = один draw call.
-    // Размер = 1×1×1, ставим центр на (wx+0.5, 0.5, wy+0.5).
-    const wallGeo = new THREE.BoxGeometry(1, 1, 1);
+    // Делаем стены выше (высота 1.5), чтобы они выглядели как блоки/каньон
+    const wallGeo = new THREE.BoxGeometry(1, 1.5, 1);
     const wallMat = new THREE.MeshStandardMaterial({
       color: COLORS.wallTop,
       emissive: COLORS.wallEmissive,
-      emissiveIntensity: 0.15,
-      roughness: 0.85,
-      metalness: 0.1,
+      emissiveIntensity: 0.3,
+      roughness: 0.7,
+      metalness: 0.2,
     });
     this.wallsMesh = new THREE.InstancedMesh(wallGeo, wallMat, 4096);
     this.wallsMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
@@ -108,54 +105,90 @@ class ThreeRenderer {
 
     this._wallIndex = new Map();  // "wx,wy" → instanceIdx
 
-    // --- Player ---
-    const playerGeo = new THREE.ConeGeometry(0.4, 0.9, 6);
-    const playerMat = new THREE.MeshStandardMaterial({
-      color: COLORS.boat,
-      emissive: COLORS.boatJet,
-      emissiveIntensity: 0.25,
-      roughness: 0.5,
+    // --- Sprite generation helpers ---
+    // Заменяем примитивы на Canvas-спрайты, чтобы сохранить стиль 2D-игры.
+    const _makeSprite = (tex, size) => {
+      const mat = new THREE.SpriteMaterial({ map: tex, transparent: true, depthTest: true });
+      const sprite = new THREE.Sprite(mat);
+      sprite.scale.set(size, size, 1);
+      return sprite;
+    };
+
+    const _genTexture = (drawFn) => {
+      const c = document.createElement('canvas');
+      c.width = 64; c.height = 64;
+      const ctx = c.getContext('2d');
+      // Отрисовка 2D-спрайта через родные методы
+      drawFn(ctx, 64);
+      const tex = new THREE.CanvasTexture(c);
+      tex.magFilter = THREE.NearestFilter;
+      tex.minFilter = THREE.LinearMipmapLinearFilter;
+      return tex;
+    };
+
+    const playerTex = _genTexture((ctx, tile) => {
+      const p = game.player;
+      p.render(ctx, tile, { x: p.px, y: p.py, __viewW: 999, __viewH: 999 }, 0, 'full', 0, 0);
     });
-    this.playerMesh = new THREE.Mesh(playerGeo, playerMat);
-    this.playerMesh.rotation.y = -Math.PI / 4;  // нос в мир-«вверх»
-    this.scene.add(this.playerMesh);
+    this.playerSprite = _makeSprite(playerTex, 1.2);
+    this.scene.add(this.playerSprite);
 
     // --- Enemy pool ---
-    const enemyGeo = new THREE.OctahedronGeometry(0.4, 0);
-    const enemyMat = new THREE.MeshStandardMaterial({
-      color: COLORS.enemy,
-      emissive: COLORS.enemyEmissive,
-      emissiveIntensity: 0.35,
-      roughness: 0.6,
+    const enemyTex = _genTexture((ctx, tile) => {
+      const e = { px: 0, py: 0, gx: 0, moveT: 1, isMoving: () => false };
+      // Используем родной Enemy.render (он есть в window или глобальной области)
+      // Но он ожидает контекст игры. Проще нарисовать ромб вручную или вызвать через фиктивный объект.
+      // Для простоты используем родной Enemy из main.js через window.__game
+      const realEnemy = window.__game.enemies[0];
+      if (realEnemy) {
+        realEnemy.render(ctx, tile, { x: 0, y: 0, __viewW: 999, __viewH: 999 }, 0, 0, 0, 'full');
+      } else {
+        // Fallback, если врагов нет
+        ctx.fillStyle = COLORS.enemy;
+        ctx.beginPath();
+        ctx.moveTo(32, 8); ctx.lineTo(56, 32); ctx.lineTo(32, 56); ctx.lineTo(8, 32);
+        ctx.fill();
+      }
     });
     this.enemyPool = [];
     for (let i = 0; i < MAX_ENEMIES; i++) {
-      const m = new THREE.Mesh(enemyGeo, enemyMat);
+      const m = _makeSprite(enemyTex, 1.0);
       m.visible = false;
       this.scene.add(m);
       this.enemyPool.push(m);
     }
 
     // --- PowerUp pool ---
-    const puGeo = new THREE.IcosahedronGeometry(0.32, 0);
+    // Генерируем 4 текстуры под каждый тип бонуса
+    this.puTextures = {};
+    const puColors = { hp: '#ff3b5c', triple: '#00e5ff', speed: '#00ff88', shield: '#c060ff' };
+    for (const [type, col] of Object.entries(puColors)) {
+      this.puTextures[type] = _genTexture((ctx, tile) => {
+        const pw = { px: 0, py: 0, type: type, bobT: 0, alive: true };
+        // Рисуем как в main.js -> PowerUp.render
+        const realPw = window.__game.powerups.find(p => p.type === type);
+        if (realPw) {
+          realPw.render(ctx, tile, { x: 0, y: 0, __viewW: 999, __viewH: 999 }, 0, 0, 0, 'full');
+        } else {
+          // Fallback — просто светящийся шестиугольник
+          const grad = ctx.createRadialGradient(32,32,0,32,32,24);
+          grad.addColorStop(0, col + '99'); grad.addColorStop(1, col + '00');
+          ctx.fillStyle = grad; ctx.beginPath(); ctx.arc(32,32,24,0,Math.PI*2); ctx.fill();
+          ctx.fillStyle = col; ctx.beginPath(); ctx.arc(32,32,10,0,Math.PI*2); ctx.fill();
+        }
+      });
+    }
+
     this.puPool = [];
-    const puColors = {
-      hp: COLORS.puHp, triple: COLORS.puTriple,
-      speed: COLORS.puSpeed, shield: COLORS.puShield,
-    };
     for (let i = 0; i < MAX_POWERUPS; i++) {
-      const m = new THREE.Mesh(
-        puGeo,
-        new THREE.MeshStandardMaterial({ color: 0xffffff, emissive: 0xffffff, emissiveIntensity: 0.6 })
-      );
+      const m = _makeSprite(this.puTextures.hp, 0.8);
       m.visible = false;
       this.scene.add(m);
       this.puPool.push(m);
     }
-    this._puColors = puColors;
 
-    // --- Bullet pool ---
-    const bulletGeo = new THREE.SphereGeometry(0.14, 8, 6);
+    // --- Bullet pool (маленькие светящиеся сферы) ---
+    const bulletGeo = new THREE.SphereGeometry(0.15, 8, 6);
     const bulletMat = new THREE.MeshBasicMaterial({ color: COLORS.bullet });
     this.bulletPool = [];
     for (let i = 0; i < MAX_BULLETS; i++) {
@@ -185,15 +218,7 @@ class ThreeRenderer {
     this.viewW = w;
     this.viewH = h;
 
-    // Ortho-фрустум: хотим, чтобы по вертикали было ~VIEW_TILES клеток.
-    // aspect учитываем, чтобы горизонталь не «схлопывалась».
-    const aspect = w / h;
-    const halfH = this.VIEW_TILES / 2;
-    const halfW = halfH * aspect;
-    this.camera.left   = -halfW;
-    this.camera.right  =  halfW;
-    this.camera.top    =  halfH;
-    this.camera.bottom = -halfH;
+    this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
   }
 
@@ -249,12 +274,24 @@ class ThreeRenderer {
 
   _updateCamera() {
     const p = this.game.player;
-    // Центр камеры — позиция игрока (wrap для читаемости).
     const px = p.px;
     const py = p.py;
-    this.camera.position.set(px + this.ISO_DIST, this.ISO_DIST, py + this.ISO_DIST);
-    this.camera.lookAt(px, 0, py);
-    // Сетка/пол «следуют» за игроком, чтобы плоскость всегда была под ним.
+
+    // Перспективная камера: позади и сверху. Смотрит вперёд.
+    // Игрок находится в центре нижней трети экрана.
+    const camTargetX = px;
+    const camTargetY = 12;
+    const camTargetZ = py + 14;
+
+    // Плавное следование (lerp), чтобы не было резких рывков при шагах
+    this.camera.position.x += (camTargetX - this.camera.position.x) * 0.15;
+    this.camera.position.y += (camTargetY - this.camera.position.y) * 0.15;
+    this.camera.position.z += (camTargetZ - this.camera.position.z) * 0.15;
+
+    // Смотрим чуть выше и вперёд игрока
+    this.camera.lookAt(px, 0, py - 5);
+
+    // Сетка/пол «следуют» за игроком
     this.floor.position.x = px;
     this.floor.position.z = py;
     this.grid.position.x  = Math.floor(px) + 0.5;
@@ -264,17 +301,11 @@ class ThreeRenderer {
   _updatePlayer(time) {
     const p = this.game.player;
     const blink = p.invulnTimer > 0 && Math.floor(time / 80) % 2 === 0;
-    this.playerMesh.position.set(p.px, 0.45, p.py);
-    this.playerMesh.visible = !blink;
-    // Плавный «поворот» носа к направлению движения (не критично, но живо)
-    if (p.isMoving && p.isMoving()) {
-      const dx = p.targetPx - p.px;
-      const dy = p.targetPy - p.py;
-      if (Math.abs(dx) + Math.abs(dy) > 0.01) {
-        // Конус смотрит в +Z при rotation.y = 0; выравниваем по (dx, dy).
-        this.playerMesh.rotation.y = Math.atan2(dx, dy);
-      }
-    }
+    
+    // Спрайт парит над полом на высоте 0.6
+    this.playerSprite.position.set(p.px, 0.6, p.py);
+    this.playerSprite.visible = !blink;
+    // Спрайт всегда смотрит на камеру, поэтому его не нужно вращать по Y.
   }
 
   _updateEnemies() {
@@ -287,8 +318,7 @@ class ThreeRenderer {
       // Wrap относительно игрока: рисуем врага на «правильной» стороне шва.
       const wpx = game.player.px + wrapDelta(game.player.px, e.px, game.map.width);
       const wpy = game.player.py + wrapDelta(game.player.py, e.py, game.map.height);
-      m.position.set(wpx, 0.45, wpy);
-      m.rotation.y = (i * 0.7);
+      m.position.set(wpx, 0.6, wpy);
       m.visible = true;
       i++;
     }
@@ -306,12 +336,15 @@ class ThreeRenderer {
       const m = this.puPool[i];
       const wpx = game.player.px + wrapDelta(game.player.px, pw.px, game.map.width);
       const wpy = game.player.py + wrapDelta(game.player.py, pw.py, game.map.height);
-      const bob = Math.sin(time * 0.003 + i) * 0.12;
-      m.position.set(wpx, 0.45 + bob, wpy);
-      m.rotation.y = time * 0.002 + i;
-      const col = this._puColors[pw.type] || 0xffffff;
-      m.material.color.setHex(col);
-      m.material.emissive.setHex(col);
+      const bob = Math.sin(time * 0.003 + i) * 0.15;
+      m.position.set(wpx, 0.6 + bob, wpy);
+      
+      // Меняем текстуру на нужный бонус
+      const tex = this.puTextures[pw.type] || this.puTextures.hp;
+      if (m.material.map !== tex) {
+        m.material.map = tex;
+        m.material.needsUpdate = true;
+      }
       m.visible = true;
       i++;
     }
@@ -329,7 +362,7 @@ class ThreeRenderer {
       const m = this.bulletPool[i];
       const wpx = game.player.px + wrapDelta(game.player.px, p.x, game.map.width);
       const wpy = game.player.py + wrapDelta(game.player.py, p.y, game.map.height);
-      m.position.set(wpx, 0.5, wpy);
+      m.position.set(wpx, 0.6, wpy);
       m.visible = true;
       i++;
     }

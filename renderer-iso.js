@@ -110,6 +110,8 @@ class IsoRenderer {
         const blink = p.invulnTimer > 0 && Math.floor(time / 80) % 2 === 0;
         this._drawIsoSprite(ctx, item.sx, item.sy, SPRITE_TILE, TILE_H, () => {
           if (blink) return;
+          // Скос лодки на 45 градусов, чтобы нос смотрел по диагонали сетки (вправо-вверх)
+          ctx.rotate(-Math.PI / 4);
           p.render(ctx, SPRITE_TILE, { x: p.px, y: p.py, __viewW: 9999, __viewH: 9999 }, time, 'full', 0, 0);
         });
       } else if (item.kind === 'enemy') {
