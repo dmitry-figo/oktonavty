@@ -315,6 +315,46 @@ class GameMap {
     ctx.fillRect(px + inset, py + inset, size, size * 0.18);
   }
 
+  /**
+   * Изометрическая стена: «брусок» высотой H над полом.
+   * Верхняя грань — светлее, передняя — темнее, рёбра — неоновые.
+   */
+  _drawWallIso(ctx, px, py, tile, H, mode) {
+    const inset = Math.max(1, tile * 0.06);
+    const size = tile - inset * 2;
+    const topY = py - H;
+
+    // Верхняя грань (крышка)
+    const topColor = mode === 'simple' ? CONFIG.COLORS.wallFill : '#1a3a52';
+    ctx.fillStyle = topColor;
+    ctx.fillRect(px + inset, topY + inset, size, size);
+
+    // Передняя грань (фасад)
+    ctx.fillStyle = CONFIG.COLORS.wallFill;
+    ctx.fillRect(px + inset, topY + inset + size, size, H);
+
+    // Лёгкий блик на верхней грани
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.045)';
+    ctx.fillRect(px + inset, topY + inset, size, size * 0.18);
+
+    if (mode === 'simple') {
+      ctx.strokeStyle = CONFIG.COLORS.wallStroke;
+      ctx.lineWidth = 1;
+      ctx.strokeRect(px + inset + 0.5, topY + inset + 0.5, size - 1, size - 1);
+      ctx.strokeRect(px + inset + 0.5, topY + inset + size + 0.5, size - 1, H - 1);
+      return;
+    }
+
+    ctx.save();
+    ctx.strokeStyle = CONFIG.COLORS.wallStroke;
+    ctx.lineWidth = Math.max(1, tile * 0.07);
+    ctx.shadowBlur = tile * 0.35;
+    ctx.shadowColor = CONFIG.COLORS.wallGlow;
+    ctx.strokeRect(px + inset, topY + inset, size, size);
+    ctx.strokeRect(px + inset, topY + inset + size, size, H);
+    ctx.restore();
+  }
+
   _drawPortal(ctx, px, py, tile, time, mode = 'full') {
     const cx = px + tile / 2;
     const cy = py + tile / 2;
@@ -860,6 +900,10 @@ class Game {
     this._restoreZoomFromStorage();
     this.zoomMode = CONFIG.ZOOM_PRESETS[this.zoomIdx].mode;
 
+    // Изометрия (oblique top-down) — отдельный тумблер, независим от зума
+    this.isoMode = false;
+    this._restoreIsoFromStorage();
+
     this.log = new Logger(5000);
     this._hbAccum = 0;
 
@@ -873,6 +917,7 @@ class Game {
     this._bindMusicButton();
     this._bindMusicVolumeSlider();
     this._bindZoomButton();
+    this._bindIsoButton();
 
     this.viewTilesW = 12;
     this.viewTilesH = 20;
@@ -937,6 +982,7 @@ class Game {
     this.updateMuteButton();
     this.updateMusicButton();
     this.updateZoomButton();
+    this.updateIsoButton();
 
     this.loop = this.loop.bind(this);
     requestAnimationFrame(this.loop);
@@ -974,6 +1020,38 @@ class Game {
         if (!isNaN(n) && n >= 0 && n < CONFIG.ZOOM_PRESETS.length) this.zoomIdx = n;
       }
     } catch (_) {}
+  }
+
+  _restoreIsoFromStorage() {
+    try {
+      if (localStorage.getItem('oktonavty-iso') === '1') this.isoMode = true;
+    } catch (_) {}
+  }
+
+  _bindIsoButton() {
+    const btn = document.getElementById('btn-iso');
+    if (!btn) return;
+    btn.addEventListener('click', (e) => {
+      e.preventDefault();
+      this.audio.unlock();
+      this.toggleIso();
+    });
+  }
+
+  toggleIso() {
+    this.isoMode = !this.isoMode;
+    try { localStorage.setItem('oktonavty-iso', this.isoMode ? '1' : '0'); } catch (_) {}
+    this.audio.uiClick();
+    this.updateIsoButton();
+  }
+
+  updateIsoButton() {
+    const btn = document.getElementById('btn-iso');
+    if (!btn) return;
+    btn.textContent = '📐';
+    btn.classList.toggle('muted', !this.isoMode);
+    btn.title = this.isoMode ? 'Изометрия: вкл' : 'Изометрия: выкл';
+    btn.setAttribute('aria-label', this.isoMode ? 'Изометрия вкл' : 'Изометрия выкл');
   }
 
   _bindAudioUnlock() {
@@ -1354,6 +1432,7 @@ class Game {
     if (down && key === 'm' && !e.repeat) { this.cycleZoom(); return; }
     if (down && key === 'n' && !e.repeat) { this.toggleMute(); return; }
     if (down && key === 'l' && !e.repeat) { this.log.download(); return; }
+    if (down && key === 'i' && !e.repeat) { this.toggleIso(); return; }
 
     if (key === 'f' || key === 'enter' || key === 'j') {
       e.preventDefault();
@@ -1482,7 +1561,8 @@ class Game {
       const edx = wrapDelta(enemy.px, targetPx, this.map.width);
       const edy = wrapDelta(enemy.py, targetPy, this.map.height);
       if (Math.abs(edx) < 0.6 && Math.abs(edy) < 0.6) {
-        this.log.push('coll.move', `target=(${targetPx.toFixed(2)},${targetPy.toFixed(2)}) enemy=(${enemy.px.toFixed(2)},${enemy.py.toFixed(2)}) gx=${enemy.gx},gy=${enemy.gy} dx=${edx.toFixed(2)} dy=${edy.toFixed(2)}`);
+        const dist = Math.hypot(edx, edy);
+        this.log.push('coll.move', `target=(${targetPx.toFixed(2)},${targetPy.toFixed(2)}) enemy=(${enemy.px.toFixed(2)},${enemy.py.toFixed(2)}) gx=${enemy.gx},gy=${enemy.gy} dx=${edx.toFixed(2)} dy=${edy.toFixed(2)} dist=${dist.toFixed(2)} moveT=${enemy.moveT.toFixed(2)} invuln=${this.player.invulnTimer.toFixed(0)}ms`);
         this.onCaughtByEnemy(enemy);
         return true;
       }
@@ -1750,7 +1830,8 @@ class Game {
       if (Math.abs(dx) >= 2 || Math.abs(dy) >= 2) continue;
 
       if (Math.abs(dx) < 0.7 && Math.abs(dy) < 0.7) {
-        this.log.push('coll.walk', `player=(${px.toFixed(2)},${py.toFixed(2)}) enemy=(${enemy.px.toFixed(2)},${enemy.py.toFixed(2)}) dx=${dx.toFixed(2)} dy=${dy.toFixed(2)} hp=${this.player.hp}`);
+        const dist = Math.hypot(dx, dy);
+        this.log.push('coll.walk', `player=(${px.toFixed(2)},${py.toFixed(2)}) enemy=(${enemy.px.toFixed(2)},${enemy.py.toFixed(2)}) dx=${dx.toFixed(2)} dy=${dy.toFixed(2)} dist=${dist.toFixed(2)} moveT=${enemy.moveT.toFixed(2)} hp=${this.player.hp} invuln=${this.player.invulnTimer.toFixed(0)}ms`);
         this.onCaughtByEnemy(enemy);
         return;
       }
@@ -1760,6 +1841,13 @@ class Game {
   renderEnemies(ctx, tile, cam, time, mode = 'full') {
     if (!this.enemies.length) return;
     for (const enemy of this.enemies) {
+      if (!enemy.alive) continue;
+      enemy.render(ctx, tile, cam, time, this.map.width, this.map.height, mode);
+    }
+  }
+
+  _renderEnemiesFiltered(ctx, tile, cam, time, list, mode) {
+    for (const enemy of list) {
       if (!enemy.alive) continue;
       enemy.render(ctx, tile, cam, time, this.map.width, this.map.height, mode);
     }
@@ -1857,14 +1945,22 @@ class Game {
   }
 
   onCaughtByEnemy(enemy) {
-    if (!enemy || !enemy.alive) return;
-    enemy.alive = false;
-    this.takeDamage(enemy.px, enemy.py);
+    if (!enemy || !enemy.alive) return false;
+    // Сначала наносим урон. Враг умирает ТОЛЬКО если урон прошёл
+    // (не было инвульна и не сработал щит). Иначе он проходит сквозь,
+    // и через INVULN_TIME инвульна сможет ударить снова — но «фантомных»
+    // взрывов и «врагов, исчезающих в никуда» больше не будет.
+    const damaged = this.takeDamage(enemy.px, enemy.py);
+    if (damaged) {
+      enemy.alive = false;
+      this.particles.burst(enemy.px, enemy.py, 12, ['#ff3b5c', '#ffb020']);
+    }
+    return damaged;
   }
 
   takeDamage(sourceX, sourceY) {
-    if (this.state !== 'playing') return;
-    if (this.player.invulnTimer > 0) return;
+    if (this.state !== 'playing') return false;
+    if (this.player.invulnTimer > 0) return false;
 
     // Щит поглощает удар без потери HP
     if (this.activeEffects.shield > 0) {
@@ -1874,7 +1970,7 @@ class Game {
       this.shake.time   = 150;
       this.shake.total  = 150;
       this.shake.amount = 4;
-      return;
+      return false;
     }
 
     this.player.hp = Math.max(0, this.player.hp - 1);
@@ -1912,10 +2008,11 @@ class Game {
 
     if (this.player.hp <= 0) {
       this.die(this.player.px, this.player.py, 'ПЕРЕХВАЧЕН');
-      return;
+      return true;
     }
 
     this.updateHud();
+    return true;
   }
 
   onPortalReached(portalX, portalY) {
@@ -2234,23 +2331,206 @@ class Game {
       );
     }
 
-    this.map.render(ctx, this.tile, time, this.camera, this.viewTilesW, this.viewTilesH, this.zoomMode);
-
-    this.renderPowerups(ctx, this.tile, this.camera, time, this.zoomMode);
-    this.renderEnemies(ctx, this.tile, this.camera, time, this.zoomMode);
-
-    if (this.state !== 'dead') {
-      this.player.render(ctx, this.tile, this.camera, time, this.zoomMode, this.map.width, this.map.height);
-    }
-
-    this.renderProjectiles(ctx, this.tile, this.camera, this.zoomMode, this.map.width, this.map.height);
-
-    // На «далеко» частицы (субпиксельные на 4-пиксельном тайле) — пропускаем
-    if (this.zoomMode !== 'overview') {
-      this.particles.render(ctx, this.tile, this.camera);
+    if (this.isoMode && this.zoomMode !== 'overview') {
+      this._renderIso(ctx, time);
+    } else {
+      this._renderFlat(ctx, time);
     }
 
     ctx.restore();
+  }
+
+  _renderFlat(ctx, time) {
+    const W = this.map.width;
+    const H = this.map.height;
+    const cam = this.camera;
+    const mode = this.zoomMode;
+    const tile = this.tile;
+
+    this.map.render(ctx, tile, time, cam, this.viewTilesW, this.viewTilesH, mode);
+    this.renderPowerups(ctx, tile, cam, time, mode);
+
+    if (mode === 'overview') {
+      this.renderEnemies(ctx, tile, cam, time, mode);
+      if (this.state !== 'dead') {
+        this.player.render(ctx, tile, cam, time, mode, W, H);
+      }
+    } else {
+      // Разделяем врагов: близкие (< 1.5 тайла) рисуются ПОВЕРХ лодки,
+      // чтобы «невидимый» удар был визуально виден.
+      const closeEnemies = [];
+      const farEnemies = [];
+      for (const e of this.enemies) {
+        if (!e.alive) continue;
+        const dx = wrapDelta(this.player.px, e.px, W);
+        const dy = wrapDelta(this.player.py, e.py, H);
+        if (Math.abs(dx) < 1.5 && Math.abs(dy) < 1.5) closeEnemies.push(e);
+        else farEnemies.push(e);
+      }
+
+      this._renderEnemiesFiltered(ctx, tile, cam, time, farEnemies, mode);
+
+      if (this.state !== 'dead') {
+        this.player.render(ctx, tile, cam, time, mode, W, H);
+      }
+
+      if (closeEnemies.length) {
+        ctx.save();
+        ctx.globalAlpha = 0.9;
+        this._renderEnemiesFiltered(ctx, tile, cam, time, closeEnemies, mode);
+        ctx.restore();
+      }
+    }
+
+    this.renderProjectiles(ctx, tile, cam, mode, W, H);
+
+    if (mode !== 'overview') {
+      this.particles.render(ctx, tile, cam);
+    }
+  }
+
+  _drawUnitShadow(ctx, cx, cy, tile) {
+    ctx.save();
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.4)';
+    ctx.beginPath();
+    ctx.ellipse(cx, cy + tile * 0.15, tile * 0.35, tile * 0.14, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
+
+  /**
+   * Изометрический рендер (oblique top-down).
+   * Построчный обход сверху вниз: стены строки → юниты строки (сортировка по x)
+   * → портал. Пули и частицы — поверх всего.
+   */
+  _renderIso(ctx, time) {
+    const tile = this.tile;
+    const cam = this.camera;
+    const W = this.map.width;
+    const H = this.map.height;
+    const mode = this.zoomMode;
+    const H_WALL = tile * 0.6;
+    const H_UNIT = tile * 0.15;
+
+    const camX = Math.floor(cam.x);
+    const camY = Math.floor(cam.y);
+    const fracX = cam.x - camX;
+    const fracY = cam.y - camY;
+    const xLimit = Math.min(this.viewTilesW + 1, W);
+    const yLimit = Math.min(this.viewTilesH + 1, H);
+
+    // --- Фон и сетка (пол) ---
+    ctx.fillStyle = CONFIG.COLORS.water;
+    ctx.fillRect(0, 0, xLimit * tile, (yLimit + 1) * tile);
+
+    ctx.strokeStyle = CONFIG.COLORS.waterGrid;
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    for (let i = 0; i <= xLimit; i++) {
+      const px = (i - fracX) * tile;
+      ctx.moveTo(px, 0);
+      ctx.lineTo(px, (yLimit + 1) * tile);
+    }
+    for (let i = 0; i <= yLimit + 1; i++) {
+      const py = (i - fracY) * tile;
+      ctx.moveTo(0, py);
+      ctx.lineTo(xLimit * tile, py);
+    }
+    ctx.stroke();
+
+    // --- Построчный обход ---
+    // Строки: от -1 (для стен, чьи «головы» заходят сверху) до yLimit+1.
+    for (let sy = -1; sy <= yLimit + 1; sy++) {
+      const wy = camY + sy;
+      const screenY = (sy - fracY) * tile;
+
+      // 1) Стены на этой строке (только в диапазоне 0..yLimit+1, чтобы не гонять зря)
+      if (sy >= -1 && sy <= yLimit + 1) {
+        for (let sx = 0; sx < xLimit; sx++) {
+          const wx = camX + sx;
+          const ch = this.map.grid[wrapInt(wy, H)][wrapInt(wx, W)];
+          if (ch !== CONFIG.SYMBOLS.WALL) continue;
+          const screenX = (sx - fracX) * tile;
+          this.map._drawWallIso(ctx, screenX, screenY, tile, H_WALL, mode);
+        }
+      }
+
+      // 2) Портал и юниты — только для видимых строк
+      if (sy < 0 || sy > yLimit) continue;
+
+      // Портал — на полу
+      for (let sx = 0; sx < xLimit; sx++) {
+        const wx = camX + sx;
+        const ch = this.map.grid[wrapInt(wy, H)][wrapInt(wx, W)];
+        if (ch === CONFIG.SYMBOLS.PORTAL) {
+          const screenX = (sx - fracX) * tile;
+          this.map._drawPortal(ctx, screenX, screenY, tile, time, mode);
+        }
+      }
+
+      // Юниты этой строки (сортировка по x — правые позже)
+      const rowEntities = [];
+
+      if (this.state !== 'dead') {
+        const pRow = wrapInt(Math.floor(this.player.py), H);
+        if (pRow === wy) {
+          rowEntities.push({ kind: 'player', x: this.player.px });
+        }
+      }
+      for (const e of this.enemies) {
+        if (!e.alive) continue;
+        if (wrapInt(Math.floor(e.py), H) !== wy) continue;
+        rowEntities.push({ kind: 'enemy', obj: e, x: e.px });
+      }
+      for (const pw of this.powerups) {
+        if (!pw.alive) continue;
+        if (wrapInt(Math.floor(pw.py), H) !== wy) continue;
+        rowEntities.push({ kind: 'pu', obj: pw, x: pw.px });
+      }
+      if (!rowEntities.length) continue;
+
+      rowEntities.sort((a, b) => a.x - b.x);
+
+      for (const ent of rowEntities) {
+        if (ent.kind === 'player') {
+          const wx = cam.x + wrapDelta(cam.x, this.player.px, W);
+          const wyS = cam.y + wrapDelta(cam.y, this.player.py, H);
+          const cx = (wx - cam.x) * tile;
+          const cy = (wyS - cam.y) * tile;
+          this._drawUnitShadow(ctx, cx, cy, tile);
+          ctx.save();
+          ctx.translate(0, -H_UNIT);
+          this.player.render(ctx, tile, cam, time, mode, W, H);
+          ctx.restore();
+        } else if (ent.kind === 'enemy') {
+          const e = ent.obj;
+          const wx = cam.x + wrapDelta(cam.x, e.px, W);
+          const wyS = cam.y + wrapDelta(cam.y, e.py, H);
+          const cx = (wx - cam.x) * tile;
+          const cy = (wyS - cam.y) * tile;
+          this._drawUnitShadow(ctx, cx, cy, tile);
+          ctx.save();
+          ctx.translate(0, -H_UNIT);
+          e.render(ctx, tile, cam, time, W, H, mode);
+          ctx.restore();
+        } else if (ent.kind === 'pu') {
+          const pw = ent.obj;
+          const wx = cam.x + wrapDelta(cam.x, pw.px, W);
+          const wyS = cam.y + wrapDelta(cam.y, pw.py, H);
+          const cx = (wx - cam.x) * tile;
+          const cy = (wyS - cam.y) * tile;
+          this._drawUnitShadow(ctx, cx, cy, tile);
+          ctx.save();
+          ctx.translate(0, -H_UNIT);
+          pw.render(ctx, tile, cam, time, W, H, mode);
+          ctx.restore();
+        }
+      }
+    }
+
+    // Пули и частицы — поверх всего
+    this.renderProjectiles(ctx, tile, cam, mode, W, H);
+    this.particles.render(ctx, tile, cam);
   }
 }
 
